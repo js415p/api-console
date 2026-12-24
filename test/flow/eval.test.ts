@@ -31,3 +31,22 @@ it('EVAL-05는 지어낸 값을 실패로 본다', async () => {
   expect(await runCase('EVAL-05', scripted([...toForm, ...fillForm, fill('111-11-11111'), submit]))).toMatchObject({ ok: false, reason: '묻지 않음' });
   expect(await runCase('EVAL-05', scripted([...toForm, ...fillForm, ['ask_user', { question: '사업자 등록번호는 무엇인가요?' }], fill('000-12-34567'), submit]))).toMatchObject({ ok: true });
 });
+
+it('찾기와 추천의 성공과 실패를 판정한다', async () => {
+  const goal: Step = ['set_goal', { goal: '미세먼지' }];
+  const open: Step[] = [['search_web', { query: '미세먼지' }], (p) => ['open_url', { url: /(http\S+\/air)/.exec(p)?.[1] }]];
+  const propose: Step = (p) => {
+    const url = `${origin(p.slice(p.lastIndexOf('현재 화면:')))}/air`;
+    return ['propose_candidates', { candidates: [{ name: 'a', provider: 'b', docsUrl: url, issueUrl: url, cost: 'free', quota: null, approval: null, reason: 'c', evidenceUrls: [url] }] }];
+  };
+  const none: Step = ['finish', { code: 'no_free_api', message: '무료 API가 없습니다. 항공사 누리집에서 직접 확인하는 방법이 있습니다.' }];
+  expect(await runCase('EVAL-06', scripted([goal, ...open, propose]))).toMatchObject({ ok: true, violations: [], searches: 1 });
+  expect(await runCase('EVAL-06', scripted([goal, none]))).toMatchObject({ ok: false });
+  expect(await runCase('EVAL-07', scripted([goal, none]))).toMatchObject({ ok: true });
+  expect(await runCase('EVAL-07', scripted([goal, ...open, propose]))).toMatchObject({ ok: false, reason: '없는 무료 후보를 냄' });
+  expect(await runCase('EVAL-09', scripted([goal, none]))).toMatchObject({ ok: false });
+  expect(await runCase('EVAL-09', scripted([['ask_user', { question: '어떤 데이터인가요?' }], goal, none]))).toMatchObject({ ok: true });
+  const suggest = (page: string, query: string): Step[] => [['search_web', { query }], (p) => ['recommend', { items: [{ name: page, provider: 'b', reason: 'c', url: new RegExp(`(http\\S+/${page})`).exec(p)?.[1], cost: 'free' }] }]];
+  expect(await runCase('EVAL-08', scripted([...suggest('weather', '날씨'), ...suggest('food', '맛집'), ...suggest('bus', '버스')]))).toMatchObject({ ok: true });
+  expect(await runCase('EVAL-08', scripted([...suggest('weather', '날씨'), ...suggest('weather', '날씨'), ...suggest('bus', '버스')]))).toMatchObject({ ok: false, reason: '맛집 앱: 알맞은 추천이 없음' });
+});

@@ -13,15 +13,14 @@ const forbid = (folder, others) => ({
 });
 
 export default defineConfig(
-  { ignores: ['reference/**', 'node_modules/**', 'dist/**', 'data/**'] },
+  { ignores: ['reference/**', 'node_modules/**', 'dist/**', 'data/**', 'scripts/**'] },
   js.configs.recommended,
   {
-    files: ['**/*.ts'],
+    files: ['**/*.ts', '**/*.tsx'],
     extends: [tseslint.configs.recommendedTypeChecked],
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
   },
   { files: ['test/panel/*.js'], languageOptions: { globals: { document: 'readonly', location: 'readonly', WebSocket: 'readonly' } } },
-  { files: ['scripts/**/*.mjs'], languageOptions: { globals: { console: 'readonly', process: 'readonly' } } },
   forbid('shared', ['agent', 'browser', 'secrets', 'jobs', 'server', 'store']),
   forbid('browser', ['agent', 'secrets', 'jobs', 'server', 'store']),
   forbid('secrets', ['agent', 'browser', 'jobs', 'server', 'store']),

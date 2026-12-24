@@ -1,7 +1,23 @@
 # API 콘솔
 
 내 서비스에 필요한 데이터 API를 에이전트가 찾고, 신청하고, 키를 받아 연결해 주는 로컬 웹 콘솔입니다.
-현재는 **프로토타입 개발 중**이며 M3(실제 모델 연결)의 코드와 M6의 로그인 패널을 만들었습니다. `npm run demo`로 모의 사이트에서 흐름을, `npm run panel`로 로그인 패널을 볼 수 있습니다. 실제 모델의 성공률은 아직 재지 않았고, API 찾기와 콘솔은 아직 없습니다. 진행 상황은 [docs/PLAN.md](docs/PLAN.md)에 있습니다.
+현재는 **프로토타입 개발 중**입니다. 콘솔 화면(M7)과 API 찾기, 추천(M5)까지 만들었고, 아래는 아직 확인하지 못했습니다.
+
+- 실제 AI 모델의 성공률 (AI 키를 등록한 뒤 `npm run eval`)
+- 실제 발급 사이트에서의 신청과 로그인 패널
+- 실제 웹 검색으로 API를 찾고 추천하는 품질
+
+## 실행
+
+Windows에서는 `start-demo.cmd`(체험) 또는 `start.cmd`(실제)를 더블클릭하면 됩니다. 브라우저가 자동으로 열립니다.
+
+```bash
+npm install
+npm run dev:demo   # 체험 모드: 모의 사이트, AI 키와 요금 없음
+npm run dev        # 실제 콘솔: 설정에서 본인의 AI 키를 등록해야 에이전트를 쓸 수 있음
+```
+
+진행 상황은 [docs/PLAN.md](docs/PLAN.md)에 있습니다.
 
 ## 어떻게 동작하나
 
@@ -31,16 +47,19 @@
 ## 준비물
 
 - Node.js 22.12 이상, Chrome
-- 본인의 AI 키 (지금은 Anthropic. 에이전트 실행용이며 사용량만큼 본인 계정에 요금 발생)
+- 본인의 AI 키 (Gemini 무료 등급, Claude, OpenAI. 에이전트 실행용이며 사용량만큼 본인 계정에 요금 발생. 웹 검색은 1,000회에 $10가 따로 붙음)
 - 공공데이터포털 계정 (실제 사이트 테스트용)
 
-AI 키는 `npm run agent -- --set-key`로 등록합니다. 운영체제 보안 저장소에만 저장되며, `--remove-key`로 지울 수 있습니다. `npm run demo`와 테스트에는 필요 없습니다.
+AI 키는 콘솔의 설정이나 `npm run agent -- --set-key`로 등록합니다. 운영체제 보안 저장소에만 저장되며, `--remove-key`로 지울 수 있습니다. `npm run demo`와 테스트에는 필요 없습니다.
 
 개발할 때는 등록하는 대신 `.env`에 넣을 수도 있습니다. 등록한 키가 있으면 그 키를 먼저 씁니다.
 
 ```bash
+# 키는 하나만 넣고, 모델은 비우면 기본 모델을 씁니다
 AGENT_ANTHROPIC_API_KEY=
-AGENT_MODEL=claude-sonnet-5-5
+AGENT_OPENAI_API_KEY=
+AGENT_GEMINI_API_KEY=
+AGENT_MODEL=
 ```
 
 변수 이름을 일부러 `ANTHROPIC_API_KEY`와 다르게 했습니다. 그 이름을 셸에 설정하면 Claude Code가 구독 대신 API 키를 쓸 수 있기 때문입니다.

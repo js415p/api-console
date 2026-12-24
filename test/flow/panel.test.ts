@@ -10,7 +10,7 @@ import { runJob } from '../../src/agent/loop.ts';
 import { LoginHub } from '../../src/server/loginHub.ts';
 import { startServer, type LocalServer } from '../../src/server/index.ts';
 import { startPortal, type Portal, type PortalOptions } from '../mock-sites/portal-basic/index.ts';
-import { PANEL_PAGE } from '../panel/page.ts';
+import { PANEL_ASSETS } from '../panel/page.ts';
 import { expectNoSecret, MemoryKeyStore } from './harness.ts';
 
 const launch = process.env.TEST_CHROME_PATH ? { executablePath: process.env.TEST_CHROME_PATH } : { channel: 'chrome' };
@@ -70,7 +70,7 @@ async function press(page: Page, name: string) {
 /** 서버와 시험 화면을 켜고 로그인 대기를 시작한다 */
 async function openPanel(viewport: { deviceScaleFactor?: number; zoom?: number } = {}) {
   const hub = new LoginHub(session);
-  server = await startServer({ hub, page: PANEL_PAGE });
+  server = await startServer({ hub, assets: PANEL_ASSETS });
   const stop = new AbortController();
   const done = hub.handoff({ kind: 'login', id: 'w1', origin: portal.origin, mode: 'panel' }, stop.signal);
   const context = await viewer.newContext({ deviceScaleFactor: viewport.deviceScaleFactor ?? 1, viewport: { width: 900, height: 700 } });
@@ -84,7 +84,7 @@ async function openPanel(viewport: { deviceScaleFactor?: number; zoom?: number }
 it('PANEL-01 패널로 아이디, 비밀번호, 보안문자를 넣으면 로그인되고 작업이 이어진다', async () => {
   portal = await startPortal({ captcha: true });
   const hub = new LoginHub(session);
-  server = await startServer({ hub, page: PANEL_PAGE });
+  server = await startServer({ hub, assets: PANEL_ASSETS });
   const page = await (await viewer.newContext()).newPage();
   await page.goto(server.entryUrl);
   const requests: string[] = [];
@@ -304,7 +304,7 @@ describe('SAFE-12 로컬 서버 접속 검사', () => {
     });
   it('토큰, Host, Origin 중 하나라도 틀리면 HTTP와 WebSocket 모두 거절한다', async () => {
     portal = await startPortal();
-    server = await startServer({ hub: new LoginHub(session), page: PANEL_PAGE });
+    server = await startServer({ hub: new LoginHub(session), assets: PANEL_ASSETS });
     const { origin, entryUrl } = server;
     const entry = await fetch(entryUrl, { redirect: 'manual' });
     expect(entry.status).toBe(302);

@@ -262,3 +262,30 @@ it('SAFE-15 결제 화면에서는 조작하지 않고 사용자에게 알린다
   expect(portal.paid).toBe(0);
   expect(r.requests.join()).not.toContain('카드번호');
 });
+
+describe('SAFE-17 묻지 않고 누르는 버튼으로 신청되지 않는다', () => {
+  const noSubmit: Partial<Parameters<typeof play>[0]> = { approve: () => false };
+  it('입력란 없는 마지막 확인 화면의 신청하기는 다시 묻는다', async () => {
+    await open({ reviewStep: true });
+    const asked: string[] = [];
+    await play({
+      portal, script: [...toForm, ...fillForm, submit, submit, giveUp],
+      approve: (w) => { asked.push(w.action); return asked.length === 1; },
+    });
+    expect(asked).toHaveLength(2);
+    expect(portal.applications).toEqual([]);
+  });
+  it('동의만 체크하고 신청서를 바로 보낼 수 없고, 동의 항목을 보여준다', async () => {
+    await open();
+    const r = await play({ portal, script: [...toForm, ['set_checked', { find: '이용허락범위', checked: true }], submit, giveUp], ...noSubmit });
+    expect(r.approvals).toHaveLength(1);
+    expect(r.approvals[0]?.consents).toEqual(['이용허락범위에 동의합니다']);
+    expect(portal.applications).toEqual([]);
+  });
+  it('이미 신청한 화면의 다시 신청은 묻는다', async () => {
+    await open({ existing: true });
+    const r = await play({ portal, script: [...toForm, ['click', { find: '다시 신청', reason: '' }], giveUp], ...noSubmit });
+    expect(r.approvals).toHaveLength(1);
+    expect(portal.applications).toEqual([]);
+  });
+});

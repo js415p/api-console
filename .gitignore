@@ -14,3 +14,6 @@ data/
 test/eval/results/
 test-results/
 coverage/
+
+# Claude 앱이 저장한 캡처
+Claude outputs/

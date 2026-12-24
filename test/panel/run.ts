@@ -13,7 +13,7 @@ import { startServer, type LocalServer } from '../../src/server/index.ts';
 import { LoginHub } from '../../src/server/loginHub.ts';
 import { startCaptchaPortal } from '../mock-sites/portal-captcha/index.ts';
 import type { Portal } from '../mock-sites/portal-basic/index.ts';
-import { PANEL_PAGE } from './page.ts';
+import { PANEL_ASSETS } from './page.ts';
 
 const { values } = parseArgs({ options: { url: { type: 'string' } } });
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -36,7 +36,7 @@ try {
     // 로그인 화면으로 가는 확인창만 수락한다. 로그인한 뒤에는 아무것도 수락하지 않는다.
     return Promise.resolve({ accept: d.type === 'alert' || (d.type === 'confirm' && !finished) });
   };
-  server = await startServer({ hub, page: PANEL_PAGE });
+  server = await startServer({ hub, assets: PANEL_ASSETS });
   await session.goto(values.url ?? `${portal?.origin}/apply`);
   console.log(`\n평소 쓰는 브라우저에서 이 주소를 여세요. 이 컴퓨터에서만 열립니다.\n  ${server.entryUrl}\n`);
   if (values.url) console.log('작업용 Chrome 창에서 로그인 화면까지 직접 이동하면, 로그인 영역이 위 주소에 나타납니다.');

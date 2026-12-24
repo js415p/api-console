@@ -5,7 +5,7 @@
 | 단계 | 하는 일 | 넘어가는 조건 | 쓸 수 있는 도구 |
 |---|---|---|---|
 | `goal` | 요청과 서비스 설명을 필요한 데이터, 지역, 갱신 주기로 정리 | 목표가 한 문장으로 정해짐 | `set_goal`, `ask_user` |
-| `discover` | 웹 검색과 문서 읽기로 후보를 찾음 | 공식 페이지를 연 후보 1~3개 | `search_web`, `open_url`, `click`(링크만), `screenshot`, `propose_candidates`, `finish` |
+| `discover` | 웹 검색과 문서 읽기로 후보를 찾음 | 공식 페이지를 연 후보 1~3개 | `search_web`, `open_url`, `click`(링크만), `propose_candidates`, `finish` |
 | `compare` | 후보를 보여주고 선택을 받음 | 사용자가 후보와 발급 사이트를 선택 | 모델 호출 없음 |
 | `apply` | 로그인 요청, 신청서 작성, 승인 후 제출 | 신청 완료 또는 기존 신청 확인 | `open_url`, `click`, `fill`, `select`, `set_checked`, `screenshot`, `ask_user`, `request_takeover`, `go_retrieve`, `finish` |
 | `retrieve` | 키가 있는 화면을 찾음 | 코드가 키를 저장 | `apply`의 도구에서 `go_retrieve`를 빼고 `save_key`, `go_apply` 추가 |
@@ -53,15 +53,15 @@
 
 | 도구 | 입력 | 규칙 |
 |---|---|---|
-| `set_goal` | `goal` | `discover`로 이동 |
-| `search_web` | `query` | 검색어에 개인정보와 키를 넣지 않는다. 구현은 `SearchProvider` 뒤에 둔다 |
+| `set_goal` | `goal`, `assumptions` | `discover`로 이동. 가정한 것은 후보와 함께 사용자에게 보인다 |
+| `search_web` | `query` | 검색어에 개인정보와 키가 있으면 거절. 작업당 8번까지. 구현은 `SearchProvider` 뒤에 둔다 |
 | `open_url` | `url` | http(s)만. 내부망 주소 거절. `apply`부터는 승인된 출처와 공식 문서만 |
 | `click` | `ref`, `reason` | 일반 링크는 주소로 이동한다. 나머지는 정책 검사 |
 | `fill` | `ref`, `text` | 승인된 출처에서만. 민감한 입력란과 자리표시 문구는 거절 |
 | `select` | `ref`, `option` | 항목 이름이 정확히 일치해야 함 |
 | `set_checked` | `ref`, `checked` | 동의, 약관, 이름 없는 체크박스는 승인 |
 | `screenshot` | `reason` | 입력란은 덮는다. 키, 이메일, 전화번호가 보이는 화면은 거절. 찍기 전후로 검사한다 |
-| `propose_candidates` | `candidates[]` | `evidenceUrls`가 이번 작업에서 연 주소가 아니면 거절 |
+| `propose_candidates` | `candidates[]` | 근거와 문서가 이번 작업에서 연 주소가 아니면 거절. 비용은 연 페이지의 글로 `cost.ts`가 다시 판단하며, 유료면 빼고 알 수 없으면 `확인 안 됨`으로 둔다 |
 | `ask_user` | `question` | 비밀번호, 인증번호, 키를 묻는 질문은 거절 |
 | `request_takeover` | `reason` | 작업용 Chrome 창을 사용자에게 넘김 |
 | `go_retrieve` | `reason` | 신청이 끝났거나 이미 신청한 경우 |
@@ -70,7 +70,16 @@
 | `test_key` | `request: TestRequest` | 키 위치는 `{KEY}`로 표시. SECURITY 5장의 규칙 적용 |
 | `finish` | `code`, `message` | `connected`는 테스트가 성공했을 때만 허용 |
 
-`search_web`은 먼저 모델 제공사의 웹 검색 도구를 검토한다. 쓸 수 없으면 검색 API를 연결한다. 검색 엔진 화면을 자동으로 조작하는 방식은 차단과 약관 문제가 있어 쓰지 않는다.
+`search_web`은 등록한 키의 제공사(Claude 또는 OpenAI)가 제공하는 웹 검색 도구를 따로 한 번 불러 결과의 주소, 제목, 인용문만 가져온다. 토큰 요금과 별도로 검색 1,000회에 $10가 든다(2026-12-24 공식 문서). 두 제공사의 값이 같다. Claude 조직 관리자가 웹 검색을 꺼 두었으면 방법을 알리고 멈춘다. Gemini는 Google 검색을 쓰지 않고 `catalog.ts`의 내장 목록에서 찾는다. 무료 등급의 최신 모델에서는 검색이 되지 않고, 검색 결과의 링크를 모아 자동으로 여는 것은 약관(Grounding with Google Search)에 맞지 않을 수 있기 때문이다. 검색 엔진 화면을 자동으로 조작하는 방식은 차단과 약관 문제가 있어 쓰지 않는다.
+
+**찾는 동안의 규칙** (`discover.ts`)
+
+- 화면을 조작하지 않는다. 링크도 누르지 않고 주소로 연다.
+- 로그인, 보안문자, 결제 화면이 나오면 사용자를 부르지 않는다. 내용을 모델에 보내지 않고 다른 페이지를 찾게 한다.
+- 다른 주소로 넘어가면 넘어간 주소도 다시 검사한다.
+- 사이트가 robots.txt로 막은 목록은 열지 않는다(`SITE_TERMS.md`).
+- 찾은 단계도 50단계에 포함한다.
+- 후보는 작업 정보에 저장한다. 고르기 전에 꺼져도 다시 검색하지 않는다.
 
 ## 5. 막혔을 때
 
@@ -87,6 +96,8 @@
 | 승인 거절 | 사용자 응답 | 같은 동작을 반복하지 않고 방향을 묻거나 종료 | 답변에 따름 |
 | 새 출처로 이동 | 승인되지 않은 출처 | 조작을 멈추고 출처 승인 또는 `takeover` | 승인되면 계속 |
 | 50단계 도달 | 단계 수 | `step_limit` | 기록을 보여주고 종료 |
+| 작업용 Chrome 창이 닫힘 | 창 닫힘 신호 | 대기를 바로 끝내고 `paused` | 이어서 진행하면 창을 다시 연다 |
+| 하루 무료 한도 소진 | Gemini 429, `PerDay` | `paused`. 한도가 차는 시각을 알림 | 이어서 진행 |
 | 모델 API 오류 | 429, 5xx | 간격을 늘려 3회 재시도 후 `paused` | 이어서 진행 |
 
 ## 6. 프롬프트 원칙
@@ -103,7 +114,7 @@
 
 ## 7. 추천
 
-추천은 브라우저 조작 없이 실행한다. 서비스 설명과 연결된 API 이름만 모델에 보내고, 웹 검색으로 실제 있는 API인지 확인한다. 결과는 `Candidate`의 초안이며, 사용자가 `발급 요청`을 누르면 `discover`부터 다시 확인한다.
+추천은 브라우저 조작 없이 실행한다. 서비스 설명과 연결된 API 이름만 모델에 보내고, 웹 검색으로 실제 있는 API인지 확인한다. 검색에 나오지 않은 주소, 유료, 이미 연결했거나 숨긴 API는 코드가 뺀다. 사용자가 `추천 받기`를 눌렀을 때만 실행하고, 결과는 메모리에만 둔다. 결과는 `Candidate`의 초안이며, 사용자가 `발급 요청`을 누르면 `discover`부터 다시 확인한다.
 
 ## 8. 기록
 

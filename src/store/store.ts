@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { apiConnectionSchema, jobSchema } from '../shared/schemas.ts';
+import { UserError } from '../shared/errors.ts';
+import { apiConnectionSchema, jobSchema, serviceSchema } from '../shared/schemas.ts';
 
-const stateSchema = z.object({ jobs: z.array(jobSchema), connections: z.array(apiConnectionSchema) });
+const stateSchema = z.object({ services: z.array(serviceSchema).default([]), jobs: z.array(jobSchema), connections: z.array(apiConnectionSchema) });
 export type State = z.infer<typeof stateSchema>;
 
 /** 데이터 저장소. 키 원문은 넣지 않는다. */
@@ -31,12 +32,12 @@ export class JsonStore implements Store {
   }
 
   load(): State {
-    if (!fs.existsSync(this.#file)) return { jobs: [], connections: [] };
+    if (!fs.existsSync(this.#file)) return { services: [], jobs: [], connections: [] };
     try {
       return stateSchema.parse(JSON.parse(fs.readFileSync(this.#file, 'utf8')));
     } catch {
       // 덮어써서 기록을 잃지 않도록 멈춘다.
-      throw new Error(`데이터 파일을 읽을 수 없습니다. 파일을 확인하거나 다른 곳으로 옮긴 뒤 다시 실행해 주세요: ${this.#file}`);
+      throw new UserError(`데이터 파일을 읽을 수 없습니다. 파일을 확인하거나 다른 곳으로 옮긴 뒤 다시 실행해 주세요: ${this.#file}`);
     }
   }
 

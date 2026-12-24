@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { chromium, type BrowserContext, type Dialog, type ElementHandle, type Page } from 'playwright';
+import { UserError } from '../shared/errors.ts';
 import { detectScreen, type ScreenKind } from './human.ts';
 import { describeNow, fieldsNow, takeSnapshot, type ElementRef, type PageElement, type Snapshot } from './snapshot.ts';
 
@@ -8,7 +9,14 @@ export interface PageView { url: string; title: string; text: string; elements: 
 export interface Inspection { url: string; element: PageElement; fields: PageElement[] }
 export interface DialogInfo { type: string; message: string; origin: string }
 export type DialogAnswer = { accept: boolean; text?: string };
-export interface OpenOptions { profileDir: string; headless?: boolean; executablePath?: string }
+export interface OpenOptions {
+  profileDir: string; headless?: boolean; executablePath?: string;
+  /** 창을 화면 밖에 두고, 사용자가 직접 조작할 때만 보여준다 */
+  hidden?: boolean;
+}
+
+const OFFSCREEN = { left: -32000, top: -32000 };
+const ONSCREEN = { left: 60, top: 40, width: 1280, height: 860 };
 
 const ACTION_MS = 5000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -22,7 +30,7 @@ export class BrowserClosedError extends Error {
 /** 작업용 Chrome 하나. 규칙을 판단하지 않는다. 정책을 통과한 동작만 agent가 부른다. */
 export class BrowserSession {
   /** 확인창에 답하는 함수. 정하지 않으면 알림만 닫고 나머지는 거절한다. */
-  onDialog: (dialog: DialogInfo) => Promise<DialogAnswer> = (d) => Promise.resolve({ accept: d.type === 'alert' });
+  onDialog: (dialog: DialogInfo, closed: AbortSignal) => Promise<DialogAnswer> = (d) => Promise.resolve({ accept: d.type === 'alert' });
   /** 중단되면 이후 모든 조작이 실패한다. */
   signal: AbortSignal | undefined;
 
@@ -34,26 +42,34 @@ export class BrowserSession {
   #dialogs: string[] = [];
   #openDialogs = 0;
   #dialogCount = 0;
+  readonly #dialogWaits = new Map<Page, (accepted: boolean) => void>();
+  readonly #closed = new AbortController();
 
-  static async open({ profileDir, headless = false, executablePath }: OpenOptions): Promise<BrowserSession> {
+  static async open({ profileDir, headless = false, executablePath, hidden = false }: OpenOptions): Promise<BrowserSession> {
     fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-    const options = { headless, viewport: null, acceptDownloads: false };
+    const args = hidden && !headless ? [`--window-position=${OFFSCREEN.left},${OFFSCREEN.top}`, `--window-size=${ONSCREEN.width},${ONSCREEN.height}`] : [];
+    const options = { headless, viewport: null, acceptDownloads: false, args };
     const tries = executablePath ? [{ executablePath }] : [{ channel: 'chrome' }, {}];
-    let cause: unknown;
     for (const choice of tries) {
       try {
-        return new BrowserSession(await chromium.launchPersistentContext(profileDir, { ...options, ...choice }));
-      } catch (error) {
-        cause ??= error;
+        const session = new BrowserSession(await chromium.launchPersistentContext(profileDir, { ...options, ...choice }), hidden && !headless);
+        await session.hide();
+        return session;
+      } catch {
+        // 다음 방법을 시도한다
       }
     }
-    throw new Error('작업용 Chrome을 열지 못했습니다. 이미 열린 작업용 창을 닫고, Chrome이 없다면 `npx playwright install chromium`을 실행하세요.', { cause });
+    throw new UserError('작업용 Chrome을 열지 못했습니다. 이미 열린 작업용 창을 닫고, Chrome이 없다면 `npx playwright install chromium`을 실행하세요.', 'browser', 500);
   }
 
-  private constructor(context: BrowserContext) {
+  readonly #hidden: boolean;
+
+  private constructor(context: BrowserContext, hidden: boolean) {
     this.#context = context;
+    this.#hidden = hidden;
     this.#page = context.pages()[0] ?? null;
     for (const page of context.pages()) this.#watch(page);
+    context.on('close', () => { this.#closed.abort(); });
     context.on('page', (page) => {
       this.#page = page;
       this.#watch(page);
@@ -63,20 +79,36 @@ export class BrowserSession {
   #watch(page: Page) {
     page.on('close', () => {
       if (this.#page === page) this.#page = this.#context.pages().at(-1) ?? null;
+      // macOS에서는 창을 모두 닫아도 Chrome이 남아 있다.
+      if (!this.#page) this.#closed.abort();
     });
     page.on('dialog', (dialog) => void this.#answer(page, dialog));
+    // 사용자가 Chrome 창의 확인창을 직접 누른 것은 Playwright가 알려 주지 않는다.
+    void this.#context.newCDPSession(page).then(async (cdp) => {
+      cdp.on('Page.javascriptDialogClosed', ({ result }) => this.#dialogWaits.get(page)?.(result));
+      await cdp.send('Page.enable');
+    }).catch(() => {});
   }
 
   async #answer(page: Page, dialog: Dialog) {
     this.#openDialogs++;
     this.#dialogCount++;
     const [type, message] = [dialog.type(), dialog.message()];
+    const closed = new AbortController();
+    const byHand = new Promise<DialogAnswer>((resolve) => {
+      this.#dialogWaits.set(page, (accept) => {
+        closed.abort();
+        resolve({ accept });
+      });
+    });
     let answer: DialogAnswer = { accept: false };
     try {
-      answer = await this.onDialog({ type, message, origin: originOf(page.url()) });
+      answer = await Promise.race([this.onDialog({ type, message, origin: originOf(page.url()) }, closed.signal), byHand]);
+      if (closed.signal.aborted) answer = await byHand;
     } catch {
       // 답을 받지 못하면 거절이다
     }
+    this.#dialogWaits.delete(page);
     this.#dialogs.push(`${message} (${type === 'alert' ? '알림' : answer.accept ? '사용자가 수락' : '사용자가 거절'})`);
     await (answer.accept ? dialog.accept(answer.text) : dialog.dismiss()).catch(() => {}); // 사용자가 창에서 먼저 답했을 수 있다
     this.#openDialogs--;
@@ -84,6 +116,15 @@ export class BrowserSession {
 
   async #dialogsClosed() {
     while (this.#openDialogs > 0) await sleep(50);
+  }
+
+  get isOpen(): boolean {
+    return !this.#closed.signal.aborted;
+  }
+
+  /** 창이 닫히면 중단된다. 사용자의 답을 기다리는 동안에도 바로 알 수 있다. */
+  get closed(): AbortSignal {
+    return this.#closed.signal;
   }
 
   /** 사람이 직접 조작하는 화면과 테스트에서만 쓴다. */
@@ -94,6 +135,29 @@ export class BrowserSession {
 
   get url(): string {
     return this.page.url();
+  }
+
+  async #place(bounds: { left: number; top: number; width?: number; height?: number }) {
+    const page = this.page;
+    const cdp = await this.#context.newCDPSession(page);
+    try {
+      const { windowId } = await cdp.send('Browser.getWindowForTarget');
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds });
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  }
+
+  /** 사용자가 볼 수 있게 창을 화면 안, 맨 앞으로 가져온다. */
+  async show(): Promise<void> {
+    if (this.#hidden) await this.#place(ONSCREEN).catch(() => {});
+    await this.page.bringToFront();
+  }
+
+  /** 숨길 수 없는 환경이면 보이는 채로 둔다. */
+  async hide(): Promise<void> {
+    if (this.#hidden) await this.#place(OFFSCREEN).catch(() => {});
   }
 
   takeDialogs(): string[] {

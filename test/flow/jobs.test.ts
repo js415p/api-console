@@ -114,7 +114,7 @@ it('작업은 한 번에 하나만 실행하고, 중단할 수 있다', async ()
   portal = await startPortal();
   let waiting!: () => void;
   const reached = new Promise<void>((resolve) => { waiting = resolve; });
-  const a = await boot([...toForm], new MemoryKeyStore(), () => { waiting(); return new Promise(() => {}); });
+  const a = await boot([...toForm, ...fillForm, submit], new MemoryKeyStore(), () => { waiting(); return new Promise(() => {}); });
   const running = a.manager.start(request());
   await reached;
   await expect(a.manager.start(request())).rejects.toThrow('한 번에 한 작업');

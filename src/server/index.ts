@@ -1,15 +1,21 @@
 import websocket from '@fastify/websocket';
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import type { Socket } from 'node:net';
+import { ZodError } from 'zod';
+import { UserError } from '../shared/errors.ts';
 import { panelInputSchema } from '../shared/schemas.ts';
 import { AccessGuard, SECURITY_HEADERS } from './auth.ts';
 import type { LoginHub } from './loginHub.ts';
 
-export interface StaticPage { html: string; script: string; style: string }
+/** 주소마다 보낼 파일. '/'는 첫 화면 */
+export type Assets = ReadonlyMap<string, { type: string; body: string | Buffer }>;
+export interface MessageSource { connect(send: (message: object) => void): () => void }
 export interface LocalServer { origin: string; entryUrl: string; close: () => Promise<void> }
 
 /** 이 컴퓨터에서만 열리는 서버. 모든 요청과 WebSocket 연결이 접속 검사를 먼저 거친다. */
-export async function startServer({ hub, page, port = 0 }: { hub: LoginHub; page: StaticPage; port?: number }): Promise<LocalServer> {
+export async function startServer({ hub, assets, sources = [], routes, port = 0 }: {
+  hub: LoginHub; assets: Assets; sources?: MessageSource[]; routes?: (app: FastifyInstance) => void; port?: number;
+}): Promise<LocalServer> {
   // 기록에 입력이 섞이지 않게 로그를 끈다.
   const app = Fastify({ logger: false, forceCloseConnections: true, bodyLimit: 64 * 1024 });
   let guard: AccessGuard | null = null;
@@ -33,14 +39,21 @@ export async function startServer({ hub, page, port = 0 }: { hub: LoginHub; page
     // 토큰을 쿠키로 바꾸고 주소창에서 지운다.
     if (access === 'enter' && guard) return reply.header('set-cookie', guard.cookie).redirect('/', 302);
   });
-  app.setErrorHandler((_error, _request, reply) => reply.code(500).type('text/plain; charset=utf-8').send('서버 오류'));
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof UserError) return reply.code(error.status).send({ error: error.message, code: error.code });
+    if (error instanceof ZodError) return reply.code(400).send({ error: error.issues.map((i) => i.message).join(' '), code: 'invalid' });
+    const status = (error as { statusCode?: number }).statusCode ?? 500;
+    // 예상하지 못한 오류의 내용은 보내지 않는다.
+    return reply.code(status).send({ error: status < 500 ? '요청을 처리할 수 없습니다.' : '서버에서 오류가 났습니다. 다시 시도해 주세요.', code: 'error' });
+  });
 
   await app.register(websocket, { options: { maxPayload: 16 * 1024 } });
-  app.get('/', (_request, reply) => reply.type('text/html; charset=utf-8').send(page.html));
-  app.get('/app.js', (_request, reply) => reply.type('text/javascript; charset=utf-8').send(page.script));
-  app.get('/app.css', (_request, reply) => reply.type('text/css; charset=utf-8').send(page.style));
+  for (const [url, { type, body }] of assets) app.get(url, (_request, reply) => reply.type(type).send(body));
+  routes?.(app);
   app.get('/ws', { websocket: true }, (socket) => {
-    const disconnect = hub.connect((message) => socket.send(JSON.stringify(message)));
+    const send = (message: object) => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message)); };
+    const disconnects = [hub, ...sources].map((source) => source.connect(send));
+    const disconnect = () => { for (const stop of disconnects) stop(); };
     socket.on('close', disconnect);
     socket.on('error', disconnect);
     socket.on('message', (data: Buffer) => {

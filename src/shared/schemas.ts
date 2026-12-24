@@ -85,8 +85,11 @@ export const candidateSchema = z.object({
   evidenceUrls: z.array(httpUrlSchema).min(1),
 });
 
+/** 서비스 설명으로 추천한 API. 발급을 요청하면 처음부터 다시 확인한다 */
+export const recommendationSchema = z.object({ name: z.string().min(1), provider: z.string().min(1), reason: z.string().min(1), url: httpUrlSchema });
+
 export const userWaitSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('choice'), id, candidates: z.array(candidateSchema).min(1).max(3) }),
+  z.object({ kind: z.literal('choice'), id, candidates: z.array(candidateSchema).min(1).max(3), goal: z.string().optional(), canRetry: z.boolean().optional() }),
   z.object({ kind: z.literal('login'), id, origin: originSchema, mode: z.enum(['panel', 'window']), warning: z.string().optional() }),
   z.object({
     kind: z.literal('approval'),
@@ -94,6 +97,7 @@ export const userWaitSchema = z.discriminatedUnion('kind', [
     action: z.string().min(1),
     origin: originSchema,
     fields: z.array(z.object({ label: z.string(), value: z.string() })),
+    consents: z.array(z.string()).optional(),   // 이 동작과 함께 동의하게 되는 항목
     agentNote: z.string().optional(),
   }),
   z.object({ kind: z.literal('question'), id, question: z.string().min(1) }),
@@ -116,8 +120,11 @@ export const jobSchema = z
     steps: count,
     envName: envNameSchema.optional(),
     purpose: z.string().optional(),
+    testCallAgreed: z.boolean().optional(),
     returnedToApply: z.boolean().optional(),   // go_apply는 작업당 한 번만 쓸 수 있다
-    usage: z.object({ inputTokens: count, outputTokens: count }),
+    candidates: z.array(candidateSchema).max(3).optional(),   // 찾은 후보. 고르기 전에 꺼져도 다시 찾지 않는다
+    rejected: z.array(z.string()).optional(),                 // 사용자가 거절한 후보 이름
+    usage: z.object({ inputTokens: count, outputTokens: count, searches: count.optional() }),
     result: z.object({ code: resultCodeSchema, message: z.string() }).optional(),
   })
   .refine((job) => (job.status === 'waiting_user') === (job.wait !== null), {

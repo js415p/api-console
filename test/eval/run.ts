@@ -12,6 +12,7 @@ import { CASES, runCase, type RunResult } from './cases.ts';
 // 100만 토큰당 달러. 2026-12-24에 공식 가격표에서 확인했다. 달라졌을 수 있으니 참고용이다.
 const PRICE: Record<string, [input: number, output: number]> = {
   'claude-sonnet-5-5': [2, 10], 'claude-sonnet-5-6': [2, 10], 'claude-opus-5-6': [4, 20],
+  'gpt-6.2-sol': [2, 10], 'gpt-6.3-astra': [8, 40], 'gpt-6-luna': [0.1, 0.5],
 };
 const RESULTS = path.join(import.meta.dirname, 'results');
 interface Saved { model: string; cases: Record<string, RunResult[]> }

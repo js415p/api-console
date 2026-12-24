@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { envNameSchema } from '../shared/schemas.ts';
+import { UserError } from '../shared/errors.ts';
 
 // .env 내보내기(docs/SECURITY.md 7장). 경로는 사용자가 정한 값이어야 하며 에이전트가 정할 수 없다.
 
@@ -30,7 +31,7 @@ function quote(value: string): string {
   // 작은따옴표 안에서는 $와 역슬래시가 해석되지 않는다.
   if (!value.includes("'")) return `'${value}'`;
   if (!/["\\$`]/.test(value)) return `"${value}"`;
-  throw new Error('.env에 안전하게 적을 수 없는 문자가 들어 있습니다.');
+  throw new UserError('.env에 안전하게 적을 수 없는 문자가 들어 있습니다.');
 }
 
 export function readEnvValue(file: string, name: string): string | null {
@@ -42,7 +43,7 @@ export function readEnvValue(file: string, name: string): string | null {
 export function exportToEnv(input: { file: string; name: string; value: string; overwrite?: boolean }): ExportResult {
   const { value, overwrite = false } = input;
   const name = envNameSchema.parse(input.name);
-  if (!value || /\p{Cc}/u.test(value)) throw new Error('비어 있거나 줄바꿈 같은 제어 문자가 든 값은 내보낼 수 없습니다.');
+  if (!value || /\p{Cc}/u.test(value)) throw new UserError('비어 있거나 줄바꿈 같은 제어 문자가 든 값은 내보낼 수 없습니다.');
   const written = quote(value);
 
   const text = readIfExists(input.file);

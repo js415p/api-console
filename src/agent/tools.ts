@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { envNameSchema, testRequestSchema } from '../shared/schemas.ts';
+import { envNameSchema, httpUrlSchema, testRequestSchema } from '../shared/schemas.ts';
 import type { Phase } from '../shared/types.ts';
 import type { ToolSpec } from './model.ts';
 import { PHASE_TOOLS } from './phases.ts';
@@ -12,6 +12,21 @@ export const FINISH_CODES = ['connected', 'key_saved_test_pending', 'provider_re
 
 /** 지금까지 만든 도구의 입력. 여기에 없는 도구는 모델에 알리지 않고, 불러도 실행하지 않는다. */
 export const TOOL_INPUTS = {
+  set_goal: z.object({
+    goal: text(500).describe('필요한 데이터, 지역, 갱신 주기를 한두 문장으로'),
+    assumptions: z.string().max(500).optional().describe('요청에 없어 가정한 것. 사용자에게 보입니다'),
+  }),
+  search_web: z.object({ query: text(200) }),
+  propose_candidates: z.object({
+    candidates: z.array(z.object({
+      name: text(100), provider: text(100).describe('제공기관'), docsUrl: httpUrlSchema.describe('이 API의 공식 문서'),
+      issueUrl: httpUrlSchema.describe('키를 신청하는 페이지'),
+      cost: z.enum(['free', 'free_tier_no_card', 'paid', 'unknown']), quota: z.string().max(200).nullable().describe('호출 한도. 모르면 null'),
+      approval: z.enum(['auto', 'manual']).nullable().describe('자동 승인인지 담당자 심사인지. 모르면 null'),
+      reason: text(300).describe('이 요청에 맞는 이유. 사용자에게 보입니다'),
+      evidenceUrls: z.array(httpUrlSchema).min(1).max(5).describe('위 내용을 확인한 페이지. 이번 작업에서 직접 연 주소만'),
+    })).min(1).max(3),
+  }),
   open_url: z.object({ url: text(4000) }),
   click: z.object({ ref, reason }),
   fill: z.object({ ref, text: z.string().max(5000) }),
@@ -30,6 +45,9 @@ export type BuiltTool = keyof typeof TOOL_INPUTS;
 export type ToolInput<T extends BuiltTool> = z.infer<(typeof TOOL_INPUTS)[T]>;
 
 const DESCRIPTIONS: Record<BuiltTool, string> = {
+  set_goal: '요청을 구체적인 목표로 정리하고 찾기를 시작합니다.',
+  search_web: '웹을 검색합니다. 개인정보와 키는 넣지 않습니다.',
+  propose_candidates: '사용자가 고를 무료 API 후보 1~3개를 알맞은 순서로 냅니다. 비용과 근거는 프로그램이 다시 확인합니다.',
   open_url: '발급 사이트나 공식 문서의 주소를 엽니다.',
   click: '링크나 버튼을 누릅니다. 필요한 승인은 프로그램이 사용자에게 받습니다. 체크박스에는 쓰지 않습니다.',
   fill: '글자 입력란을 채웁니다. 가려진 값은 넣을 수 없습니다.',
@@ -54,3 +72,15 @@ export function toolSpecs(phase: Phase): ToolSpec[] {
     inputSchema: z.toJSONSchema(TOOL_INPUTS[name], { io: 'input' }),
   }));
 }
+
+/** 추천은 작업이 아니라서 단계 도구와 따로 둔다. */
+export const RECOMMEND_INPUT = z.object({
+  items: z.array(z.object({
+    name: text(100), provider: text(100).describe('제공기관'), reason: text(300).describe('이 서비스에 어떻게 쓰이는지 한 문장'),
+    url: z.string().max(4000).describe('검색 결과에 나온 공식 페이지 주소 그대로'), cost: z.enum(['free', 'paid', 'unknown']),
+  })).max(5),
+});
+export const recommendTools = (): ToolSpec[] => [
+  ...toolSpecs('discover').filter((t) => t.name === 'search_web'),
+  { name: 'recommend', description: '추천할 무료 API를 알맞은 순서로 냅니다. 최대 3개만 보여줍니다. 없으면 빈 목록을 냅니다.', inputSchema: z.toJSONSchema(RECOMMEND_INPUT, { io: 'input' }) },
+];

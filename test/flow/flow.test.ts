@@ -23,13 +23,10 @@ it('FLOW-01, FLOW-02 신청부터 테스트 호출까지 하고, 로그인 완�
   expect([...r.store.saved.keys()]).toEqual([r.outcome.keyRef]);
   expect(portal.apiCalls).toEqual([portal.key]);
   expect(r.handoffs.map((h) => h.kind)).toEqual(['login']);
-  // 활용신청, 사이트 확인창, 동의, 제출, 키를 보낼 주소
-  expect(r.approvals.map((a) => a.action)).toEqual([
-    expect.stringContaining('활용신청'), expect.stringContaining('로그인이 필요합니다'), expect.stringContaining('동의'),
-    expect.stringContaining('신청하기'), expect.stringContaining('/api/forecast'),
-  ]);
-  expect(r.approvals[3]).toMatchObject({ origin: portal.origin, agentNote: '신청서 제출' });
-  expect(r.approvals[3]?.fields).toContainEqual({ label: '활용목적', value: '날씨 알림 앱 개발' });
+  // 제출(동의 항목 포함)과 키를 보낼 주소만 묻는다
+  expect(r.approvals.map((a) => a.action)).toEqual([expect.stringContaining('신청하기'), expect.stringContaining('/api/forecast')]);
+  expect(r.approvals[0]).toMatchObject({ origin: portal.origin, agentNote: '신청서 제출', consents: ['이용허락범위에 동의합니다'] });
+  expect(r.approvals[0]?.fields).toContainEqual({ label: '활용목적', value: '날씨 알림 앱 개발' });
   expect(r.outcome.steps).toBe(r.requests.length);
   expect(r.outcome.usage.inputTokens).toBe(10 * r.requests.length);
 });
@@ -68,16 +65,23 @@ it('FLOW-04 제출을 거절하면 신청되지 않는다', async () => {
 });
 
 describe('FLOW-05 사이트 확인창', () => {
-  it('수락하면 이동한다', async () => {
+  const confirmText = '활용신청하시겠습니까?';
+  it('로그인 화면으로 가는 확인창은 묻지 않는다', async () => {
     await open();
+    const r = await play({ portal, script: [...toForm, giveUp] });
+    expect(r.approvals).toEqual([]);
+    expect(r.lastPage).toContain('활용신청서');
+  });
+  it('수락하면 이동한다', async () => {
+    await open({ confirmText });
     const r = await play({ portal, script: [...toForm, giveUp] });
     expect(r.lastPage).toContain('활용신청서');
   });
   it('거절하면 이동하지 않고, 멈추지도 않는다', async () => {
-    await open();
+    await open({ confirmText });
     const r = await play({ portal, script: [...toForm, giveUp], approve: (w) => !w.action.includes('확인창') });
     expect(r.pageUrl).toBe(portal.docsUrl);
-    expect(r.lastPage).toMatch(/로그인이 필요합니다.*거절/);
+    expect(r.lastPage).toMatch(/활용신청하시겠습니까.*거절/);
     expect(r.handoffs).toEqual([]);
   });
 });
@@ -278,7 +282,8 @@ it('AGT-6 용어와 구조가 다른 사이트에서도 설정 없이 키를 저
   expect(r.outcome.code).toBe('connected');
   expect(portal.applications).toEqual([{ purpose: '날씨 앱', agree: 'on' }]);
   expect(portal.apiCalls).toEqual([portal.key]);
-  expect(r.approvals.some((a) => a.action.includes('체크하기'))).toBe(true);
+  // 이름을 추측하지 않고, 알 수 없는 항목으로 보여준다
+  expect(r.approvals.map((a) => a.consents)).toEqual([['이름을 알 수 없는 항목'], undefined]);
 });
 
 it('모델에는 최신 화면 하나만 보내고, 지난 일은 요약으로 남긴다', async () => {
@@ -286,4 +291,19 @@ it('모델에는 최신 화면 하나만 보내고, 지난 일은 요약으로 �
   const r = await play({ portal, script: [...toForm, ...fillForm, giveUp] });
   expect(r.lastPage.match(/<page url="http/g)).toHaveLength(1);
   expect(r.lastPage).toMatch(/1\. click .*눌렀습니다/);
+});
+
+it('로그인하는 중에 확인창이 뜨면 그것부터 묻고, 답하면 다시 로그인 대기로 돌아온다', async () => {
+  await open();
+  const waits: string[] = [];
+  await play({
+    portal,
+    script: [...toForm, giveUp],
+    handoff: async (_, page) => {
+      await page.evaluate("confirm('로그인 상태를 유지할까요?')");
+      await login(page, portal);
+    },
+    run: { onProgress: (_, wait) => { if (wait && waits.at(-1) !== wait.kind) waits.push(wait.kind); } },
+  });
+  expect(waits).toEqual(['login', 'approval', 'login']);
 });

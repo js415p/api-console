@@ -16,6 +16,8 @@ export interface TerminalGateway extends UserGateway {
 // 웹에서 온 글이 터미널 제어 문자로 화면을 속이지 못하게 한다.
 const plain = (s: string) => s.replace(/[\p{Cc}\p{Cf}]+/gu, ' ');
 
+const COST = { free: '무료', free_tier_no_card: '무료 한도 있음(카드 불필요)', paid: '유료', unknown: '비용 확인 안 됨' } as const;
+
 /** 터미널에서 사용자에게 묻는다. 질문이 겹치면(로그인 대기 중 확인창 등) 가장 최근 질문이 먼저 답을 받는다. */
 export function createTerminalGateway(input: Readable = process.stdin, output: Writable = process.stdout): TerminalGateway {
   // readline이 되비추는 글자만 가릴 수 있게 중간에 하나를 둔다.
@@ -76,14 +78,15 @@ export function createTerminalGateway(input: Readable = process.stdin, output: W
       }
     },
     async choose(candidates: Candidate[]) {
-      const list = candidates.map((c, i) => `  ${i + 1}) ${plain(c.name)} · ${plain(c.provider)} · 발급 사이트 ${c.issueSite.origins.join(', ')}`);
-      const answer = await question(`\n어떤 API로 진행할까요? 번호를 적어 주세요. 빈 입력은 모두 거절입니다.\n${list.join('\n')}`);
+      const list = candidates.map((c, i) => `  ${i + 1}) ${plain(c.name)} · ${plain(c.provider)} · ${COST[c.cost]} · 한도 ${plain(c.quota ?? '확인 안 됨')} · ${c.approval === 'auto' ? '자동 승인' : c.approval === 'manual' ? '담당자 심사' : '승인 방식 확인 안 됨'}\n     ${plain(c.reason)}\n     공식 문서 ${c.docsUrl}\n     발급 사이트 ${c.issueSite.origins.join(', ')}`);
+      const answer = await question(`\n어떤 API로 진행할까요? 번호를 적어 주세요. 빈 입력은 모두 거절입니다.\n고른 API의 발급 사이트에서만 입력하고 신청하며, 받은 키는 같은 기관의 API로 한 번 보내 확인합니다.\n${list.join('\n')}`);
       return candidates[Number(answer) - 1] ?? null;
     },
-    async approve(wait) {
+    async approve(wait, signal) {
       const lines = wait.fields.map((f) => `   · ${plain(f.label)}: ${plain(f.value)}`);
+      if (wait.consents?.length) lines.unshift(`   ★ 함께 동의하는 항목: ${wait.consents.map(plain).join(' / ')}`);
       if (wait.agentNote) lines.push(`   (에이전트 설명) ${plain(wait.agentNote)}`);
-      const answer = await question(`\n[승인 필요] ${plain(wait.action)}\n   사이트: ${wait.origin}\n${lines.length ? `${lines.join('\n')}\n` : ''}   진행할까요? (y/N)`);
+      const answer = await question(`\n[승인 필요] ${plain(wait.action)}\n   사이트: ${wait.origin}\n${lines.length ? `${lines.join('\n')}\n` : ''}   진행할까요? (y/N)`, signal);
       // y를 직접 입력한 경우만 승인이다. 빈 입력과 입력 종료는 거절이다.
       return yes(answer);
     },

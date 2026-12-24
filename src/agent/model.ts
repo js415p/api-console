@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UserError } from '../shared/errors.ts';
 
 // 모델 제공사와 상관없는 연결 지점.
 // 매번 지금까지 한 일의 요약과 최신 화면을 담은 요청 하나를 새로 보낸다. 단계마다 도구와 화면이 바뀌는데,
@@ -10,6 +11,11 @@ export const modelReplySchema = z.object({
   refused: z.boolean().optional(),
   usage: z.object({ inputTokens: z.number(), outputTokens: z.number() }),
 });
+export interface Usage { inputTokens: number; outputTokens: number; searches?: number | undefined }
+export const addUsage = (a: Usage, b: Usage): Usage => {
+  const searches = (a.searches ?? 0) + (b.searches ?? 0);
+  return { inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens, ...(searches ? { searches } : {}) };
+};
 export type ModelReply = z.infer<typeof modelReplySchema>;
 export type ToolUse = ModelReply['toolCalls'][number];
 
@@ -31,4 +37,11 @@ export class ModelUnavailableError extends Error {
 }
 
 /** 다시 시도해도 소용없는 오류. 문구는 사용자에게 그대로 보인다. */
-export class ModelSetupError extends Error {}
+export class ModelSetupError extends UserError {}
+
+/** 하루 무료 한도를 다 썼다. 한도가 다시 차면 이어서 할 수 있다. */
+export class ModelQuotaError extends UserError {
+  constructor() {
+    super('오늘 쓸 수 있는 무료 호출을 다 썼습니다. 한도는 매일 한국 시간 오후 5시쯤(미국 서머타임 기간에는 4시쯤) 다시 찹니다. 그 뒤에 이어서 진행하거나, 설정에서 다른 모델을 골라 주세요.', 'quota', 429);
+  }
+}

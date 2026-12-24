@@ -4,9 +4,10 @@ import { findLoginArea } from '../browser/loginPanel.ts';
 import { BrowserClosedError, originOf, type BrowserSession, type Inspection, type PageView, type ViewElement } from '../browser/session.ts';
 import type { KeyStore } from '../secrets/keyStore.ts';
 import { SecretVault } from '../secrets/vault.ts';
-import type { Candidate, JobStatus, Phase, ResultCode, UserGateway, UserWait } from '../shared/types.ts';
-import { ModelSetupError, ModelUnavailableError, modelReplySchema, type ModelClient, type ModelImage, type ModelReply, type ModelRequest, type ToolUse } from './model.ts';
-import { decide, decideDialog, isSecretField, type Decision, type ToolCall } from './policy.ts';
+import type { Candidate, JobStatus, Phase, ResultCode, TestRequest, UserGateway, UserWait } from '../shared/types.ts';
+import { failureOf, orAbort, sleep, withRetry } from './ask.ts';
+import { addUsage, modelReplySchema, type ModelClient, type ModelImage, type ModelReply, type ModelRequest, type ToolUse, type Usage } from './model.ts';
+import { decide, decideDialog, isConsentGiven, isSecretField, type Decision, type PolicyField, type ToolCall } from './policy.ts';
 import { systemPrompt, userPrompt } from './prompt.ts';
 import { fromWeb, renderPage } from './render.ts';
 import { callOnce, judge, type TestVerdict } from './testCall.ts';
@@ -20,7 +21,7 @@ export interface JobLog {
 /** 작업을 이어서 할 때 필요한 것. 화면, 승인, 키 원문은 들어 있지 않다. */
 export interface Checkpoint {
   phase: Phase; steps: number;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: Usage;
   keyRef: string | null;
   returned: boolean;
 }
@@ -37,6 +38,8 @@ export interface RunJobOptions {
   signal?: AbortSignal;
   testOrigins?: readonly string[];
   maxSteps?: number;
+  /** API를 찾는 데 이미 쓴 만큼. 단계 제한과 사용량에 더한다 */
+  spent?: { steps: number; usage: Usage };
   /** 일시 중지한 작업을 이어서 할 때 */
   from?: Checkpoint;
   /** 단계가 바뀌거나 사용자 대기가 시작되고 끝날 때 */
@@ -44,6 +47,8 @@ export interface RunJobOptions {
   retryMs?: number;
   /** 콘솔 안 로그인 패널을 쓸 수 있는지. 아니면 언제나 작업용 Chrome 창으로 넘긴다 */
   panel?: boolean;
+  /** 시작할 때 테스트 호출을 알리고 동의받았는지 */
+  testCallAgreed?: boolean;
   pollMs?: number;
   settleMs?: number;
   log?: (entry: JobLog) => void;
@@ -52,6 +57,7 @@ export interface RunJobOptions {
 export interface JobOutcome extends Checkpoint {
   status: Extract<JobStatus, 'succeeded' | 'failed' | 'paused' | 'cancelled'>;
   code: ResultCode; message: string;
+  test: TestRequest | null;
 }
 
 type Ending = { code: ResultCode; message: string; status?: JobOutcome['status'] };
@@ -63,9 +69,9 @@ type Handoff = Extract<UserWait, { kind: 'login' | 'takeover' }>;
 
 const REJECTED = '사용자가 거절했습니다. 같은 동작을 다시 시도하지 마세요.';
 const CHANGED = '그 사이 화면이 바뀌어 실행하지 않았습니다. 새 화면을 보고 다시 판단하세요.';
+const BY_HAND = '사용자가 화면을 직접 진행했거나 화면이 바뀌어 실행하지 않았습니다. 새 화면을 보고 다시 판단하세요.';
 const HOST = /(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d+)?)(?=[/?\s]|$)/gi;
 const STOPPED: Ending = { code: 'cancelled', message: '사용자가 중단했습니다.' };
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export function runJob(options: RunJobOptions): Promise<JobOutcome> {
   return new JobRunner(options).run();
@@ -79,15 +85,18 @@ class JobRunner {
   readonly #docHosts = new Set<string>();
   readonly #approvedCalls = new Set<string>();
   readonly #signal: AbortSignal;
-  #usage = { inputTokens: 0, outputTokens: 0 };
+  #usage: Usage = { inputTokens: 0, outputTokens: 0 };
   #phase: Phase = 'apply';
   #steps = 0;
   #view: PageView | null = null;   // 모델이 마지막으로 본 화면
   #shown = '';                     // 그 화면을 가린 글
+  #touched = false;                // 신청서에 무언가 입력하거나 골랐다
   #returned = false;               // go_apply를 썼는지
   #keyRef: string | null = null;
   #tested: TestVerdict | null = null;
   #result = '';                    // 방금 실행한 결과
+  readonly #waits: UserWait[] = [];
+  #tried: TestRequest | null = null;   // 마지막으로 테스트한 요청
   #humanTurn = false;              // 사용자가 화면을 직접 조작하는 중
   #image: ModelImage | undefined;  // 다음 요청에 한 번만 붙인다
   #stuck = { action: '', page: '', count: 0 };
@@ -96,29 +105,30 @@ class JobRunner {
     this.#o = options;
     this.#signal = options.signal ?? new AbortController().signal;
     this.#docOrigins = [...new Set([options.candidate.docsUrl, ...options.candidate.evidenceUrls].map(originOf))];
-    const { from } = options;
+    const { from, spent } = options;
+    if (spent) {
+      this.#steps = spent.steps;
+      this.#usage = { ...spent.usage };
+    }
     if (from) {
       this.#phase = from.phase;
       this.#steps = from.steps;
       this.#usage = { ...from.usage };
       this.#keyRef = from.keyRef;
       this.#returned = from.returned;
+      this.#touched = true; // 어디까지 했는지 모르므로 조심스러운 쪽으로 본다
     }
   }
 
   async run(): Promise<JobOutcome> {
     const { browser } = this.#o;
     browser.signal = this.#signal;
-    browser.onDialog = (d) => this.#onDialog(d);
+    browser.onDialog = (d, closed) => this.#onDialog(d, closed);
     let ending: Ending;
     try {
       ending = await this.#work();
     } catch (error) {
-      if (this.#signal.aborted) ending = { code: 'cancelled', message: '작업을 중단했습니다.' };
-      else if (error instanceof BrowserClosedError || error instanceof ModelSetupError) ending = { code: 'blocked', message: error.message };
-      else if (error instanceof ModelUnavailableError) ending = { code: 'internal_error', status: 'paused', message: '모델 API를 쓸 수 없어 일시 중지했습니다. 잠시 뒤 이어서 진행해 주세요.' };
-      // 원래 오류에는 화면 내용이나 입력값이 섞일 수 있어 종류만 남긴다.
-      else ending = { code: 'internal_error', message: `예상하지 못한 오류로 멈췄습니다. (${error instanceof Error ? error.name : 'Error'})` };
+      ending = failureOf(error, this.#signal, browser.closed);
     } finally {
       this.#vault.clear();
       browser.forget();
@@ -126,15 +136,27 @@ class JobRunner {
       browser.onDialog = (d) => Promise.resolve({ accept: d.type === 'alert' });
     }
     this.#log('끝', { result: ending.code });
-    return { ...ending, status: ending.status ?? STATUS[ending.code] ?? 'failed', ...this.#checkpoint() };
+    return { ...ending, status: ending.status ?? STATUS[ending.code] ?? 'failed', test: this.#tried, ...this.#checkpoint() };
   }
 
   #checkpoint(): Checkpoint {
     return { phase: this.#phase, steps: this.#steps, usage: { ...this.#usage }, keyRef: this.#keyRef, returned: this.#returned };
   }
 
-  #progress(wait: UserWait | null = null) {
-    this.#o.onProgress?.(this.#checkpoint(), wait);
+  #progress() {
+    this.#o.onProgress?.(this.#checkpoint(), this.#waits.at(-1) ?? null);
+  }
+
+  /** 대기는 겹칠 수 있다(로그인 중에 뜬 확인창 등). 안쪽 대기가 끝나면 바깥 대기가 다시 보인다. */
+  async #waiting<T>(wait: UserWait, run: () => Promise<T>): Promise<T> {
+    this.#waits.push(wait);
+    this.#progress();
+    try {
+      return await run();
+    } finally {
+      this.#waits.splice(this.#waits.indexOf(wait), 1);
+      this.#progress();
+    }
   }
 
   #log(event: string, more: Partial<JobLog> = {}) {
@@ -177,8 +199,7 @@ class JobRunner {
         ...(this.#image ? { image: this.#image } : {}),
       });
       this.#image = undefined;
-      this.#usage.inputTokens += reply.usage.inputTokens;
-      this.#usage.outputTokens += reply.usage.outputTokens;
+      this.#usage = addUsage(this.#usage, reply.usage);
       this.#log('모델 응답', { tokens: reply.usage.inputTokens + reply.usage.outputTokens });
       if (reply.refused) return { code: 'blocked', message: '모델이 이 작업을 거절했습니다.' };
 
@@ -199,17 +220,10 @@ class JobRunner {
 
   /** 일시적인 오류는 간격을 늘려 3번까지 다시 시도한다. */
   async #ask(request: ModelRequest): Promise<ModelReply> {
-    const { model, retryMs = 2000 } = this.#o;
-    for (let attempt = 0; ; attempt++) {
-      this.#signal.throwIfAborted();
-      try {
-        return modelReplySchema.parse(await this.#orAbort(Promise.resolve().then(() => model.next(request, this.#signal))));
-      } catch (error) {
-        if (!(error instanceof ModelUnavailableError) || attempt >= 3) throw error;
-        this.#log('모델 재시도', { result: `${attempt + 1}번째` });
-        await this.#orAbort(sleep(Math.min(Math.max(error.retryAfterMs ?? 0, retryMs * 2 ** attempt), 60_000)));
-      }
-    }
+    const { model, retryMs, browser } = this.#o;
+    return withRetry(async () => modelReplySchema.parse(await model.next(request, this.#signal)), {
+      signal: this.#signal, closed: browser.closed, retryMs, onRetry: (n) => this.#log('모델 재시도', { result: `${n}번째` }),
+    });
   }
 
   /** 같은 동작을 했는데 화면이 그대로인 일이 3번 이어졌는지 본다. */
@@ -298,7 +312,8 @@ class JobRunner {
     const { gateway, pollMs = 1000 } = this.#o;
     this.#log(wait.kind === 'login' ? '로그인 대기' : '사용자에게 넘김');
     if (wait.kind === 'login' && this.#o.panel && (await findLoginArea(this.#o.browser.page))) wait = { ...wait, mode: 'panel' };
-    this.#progress(wait);
+    this.#waits.push(wait);
+    this.#progress();
     this.#humanTurn = true;
     // 막혀서 넘긴 경우에는 사용자가 끝났다고 할 때까지 끼어들지 않는다.
     const automatic = (await this.#needsHuman()) !== null;
@@ -325,49 +340,50 @@ class JobRunner {
     } finally {
       this.#humanTurn = false;
       stop.abort();
+      this.#waits.splice(this.#waits.indexOf(wait), 1);
       this.#progress();
     }
   }
 
-  async #onDialog({ type, message, origin }: { type: string; message: string; origin: string }) {
-    if (decideDialog(type).verdict === 'allow') {
+  async #onDialog({ type, message, origin }: { type: string; message: string; origin: string }, closed: AbortSignal) {
+    if (decideDialog({ type, message, byUser: this.#humanTurn }).verdict === 'allow') {
       if (this.#humanTurn) this.#o.gateway.notify?.(message);
+      else this.#log('사이트 알림', { target: fromWeb(message, this.#ctx).slice(0, 200) });
       return { accept: true };
     }
-    const accept = await this.#approve({ action: `사이트 확인창: ${message}`, origin, fields: [] });
+    const accept = await this.#approve({ action: `사이트 확인창: ${message}`, origin, fields: [] }, closed);
     if (!accept || type !== 'prompt') return { accept };
-    const text = await this.#o.gateway.ask(`사이트가 입력을 요청합니다. 넣을 값을 적어 주세요. (AI에 보내지 않습니다)\n${message}`);
+    const text = await this.#question(`사이트가 입력을 요청합니다. 넣을 값을 적어 주세요. (AI에 보내지 않습니다)\n${message}`);
     return text === null ? { accept: false } : { accept: true, text };
   }
 
   /** 응답 없음, 연결 끊김, 오류는 모두 거절이다. */
-  async #approve(wait: Omit<Extract<UserWait, { kind: 'approval' }>, 'kind' | 'id'>): Promise<boolean> {
+  async #approve(wait: Omit<Extract<UserWait, { kind: 'approval' }>, 'kind' | 'id'>, withdrawn?: AbortSignal): Promise<boolean> {
     const full = { kind: 'approval' as const, id: randomUUID(), ...wait };
-    this.#progress(full);
-    try {
-      return (await this.#orAbort(Promise.resolve().then(() => this.#o.gateway.approve(full)).catch(() => false))) === true;
-    } finally {
-      this.#progress();
-    }
+    return this.#waiting(full, async () =>
+{
+      const moved = new Promise<false>((resolve) => withdrawn?.addEventListener('abort', () => resolve(false), { once: true }));
+      const answer = Promise.resolve().then(() => this.#o.gateway.approve(full, withdrawn)).catch(() => false);
+      return (await this.#orAbort(Promise.race([answer, moved]))) === true;
+    });
+  }
+
+  #question(question: string): Promise<string | null> {
+    const id = randomUUID();
+    return this.#waiting({ kind: 'question', id, question }, () => this.#orAbort(this.#o.gateway.ask(question, id).catch(() => null)));
   }
 
   #orAbort<T>(work: Promise<T>): Promise<T> {
-    const signal = this.#signal;
-    return new Promise<T>((resolve, reject) => {
-      const stop = () => reject(new DOMException('중단', 'AbortError'));
-      if (signal.aborted) return stop();
-      signal.addEventListener('abort', stop, { once: true });
-      work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
-    });
+    return orAbort(work, this.#signal, this.#o.browser.closed);
   }
 
   // ── 도구 실행 ───────────────────────────────────────────
 
-  #policy(call: ToolCall, screen: Parameters<typeof decide>[0]['screen'], pageUrl = this.#o.candidate.docsUrl): Decision {
+  #policy(call: ToolCall, screen: Parameters<typeof decide>[0]['screen'], pageUrl = this.#o.candidate.docsUrl, fields: readonly PolicyField[] = []): Decision {
     return decide({
       phase: this.#phase, screen, pageUrl, issueSite: this.#o.candidate.issueSite, docOrigins: this.#docOrigins,
       ...(this.#o.testOrigins ? { testOrigins: this.#o.testOrigins } : {}),
-      docHosts: this.#docHosts, approvedCalls: this.#approvedCalls, call,
+      docHosts: this.#docHosts, approvedCalls: this.#approvedCalls, testCallAgreed: this.#o.testCallAgreed === true, formTouched: this.#touched, fields, call,
     });
   }
 
@@ -403,6 +419,7 @@ class JobRunner {
       case 'select':
       case 'set_checked': return this.#onElement(name, data as ToolInput<ElementTool>);
       case 'test_key': return this.#testKey((data as ToolInput<'test_key'>).request);
+      case 'search_web': return Promise.resolve('이 단계에서 쓸 수 없는 도구입니다.');
       default: return this.#control(name, data);
     }
   }
@@ -434,7 +451,7 @@ class JobRunner {
       if (!asked && identity(now.element) !== identity(seen)) return CHANGED;
 
       const screen = await browser.screen();
-      const { verdict, reason: why } = this.#policy(toCall(now.element), screen, now.url);
+      const { verdict, reason: why } = this.#policy(toCall(now.element), screen, now.url, now.fields);
       this.#log(tool, { target, verdict });
       if (verdict === 'deny') return `거부됨: ${why}`;
       if (verdict === 'handoff') return '사용자가 직접 해야 하는 화면입니다.';
@@ -445,9 +462,15 @@ class JobRunner {
       if (tool === 'click') await browser.prepareClick(input.ref);
       if (verdict === 'approve') {
         asked = true;
+        const watch = this.#watchElement(input.ref);
+        const consents = now.fields.filter(isConsentGiven).map((f) => f.label || '이름을 알 수 없는 항목');
         const ok = await this.#approve({
-          action: describeAction(tool, input, now.element), origin: originOf(now.url), fields: visibleFields(now), ...(reason ? { agentNote: reason } : {}),
-        });
+          action: describeAction(tool, input, now.element), origin: originOf(now.url), fields: visibleFields(now), ...(consents.length ? { consents } : {}), ...(reason ? { agentNote: reason } : {}),
+        }, watch.gone).finally(watch.stop);
+        if (watch.gone.aborted) {
+          this.#log(tool, { target, result: '화면이 바뀌어 승인 요청을 거둠' });
+          return BY_HAND;
+        }
         if (!ok) {
           this.#log(tool, { target, result: '사용자가 거절' });
           return REJECTED;
@@ -464,9 +487,25 @@ class JobRunner {
     return '화면이 계속 바뀌어 실행하지 않았습니다.';
   }
 
+  /** 승인을 기다리는 동안 사용자가 Chrome에서 직접 진행해 요소가 사라졌는지 본다. */
+  #watchElement(ref: number): { gone: AbortSignal; stop: () => void } {
+    const { browser, pollMs = 1000 } = this.#o;
+    const gone = new AbortController();
+    let watching = true;
+    void (async () => {
+      for (let missing = 0; watching && missing < 2; ) {
+        await sleep(pollMs);
+        missing = (await browser.inspect(ref).catch(() => null)) ? 0 : missing + 1;
+      }
+      if (watching) gone.abort();
+    })();
+    return { gone: gone.signal, stop: () => { watching = false; } };
+  }
+
   async #perform(tool: ElementTool, input: ToolInput<ElementTool>): Promise<string> {
     const { browser } = this.#o;
     this.#signal.throwIfAborted();
+    if (tool !== 'click') this.#touched = true;
     switch (tool) {
       case 'click': await browser.click(input.ref); return '눌렀습니다.';
       case 'fill': await browser.fill(input.ref, (input as ToolInput<'fill'>).text); return '입력했습니다.';
@@ -493,14 +532,15 @@ class JobRunner {
     this.#signal.throwIfAborted();
     const response = await callOnce(request, key, { testOrigins, signal: this.#signal });
     this.#tested = judge(response);
+    this.#tried = request;
     this.#log('test_key', { target, result: `HTTP ${response.status} ${this.#tested}` });
     const meaning = { ok: '성공', pending: '키가 아직 등록되지 않음', failed: '실패' }[this.#tested];
     return `테스트 호출 판정: ${meaning} (HTTP ${response.status})\n<page url="api-response">\n${fromWeb(response.body, this.#ctx).slice(0, 600)}\n</page>`;
   }
 
   /** 화면을 조작하지 않는 도구 */
-  async #control(name: Exclude<keyof typeof TOOL_INPUTS, ElementTool | 'open_url' | 'test_key'>, data: unknown): Promise<string | Ending> {
-    const { browser, gateway } = this.#o;
+  async #control(name: Exclude<keyof typeof TOOL_INPUTS, ElementTool | 'open_url' | 'test_key' | 'search_web'>, data: unknown): Promise<string | Ending> {
+    const { browser } = this.#o;
     const call: ToolCall = name === 'ask_user' ? { tool: name, question: (data as ToolInput<'ask_user'>).question } : { tool: name };
     const decision = this.#policy(call, await browser.screen(), browser.url);
     this.#log(name, { verdict: decision.verdict });
@@ -509,8 +549,7 @@ class JobRunner {
     switch (name) {
       case 'ask_user': {
         const { question } = data as ToolInput<'ask_user'>;
-        this.#progress({ kind: 'question', id: randomUUID(), question });
-        const answer = await this.#orAbort(gateway.ask(question).catch(() => null)).finally(() => this.#progress());
+        const answer = await this.#question(question);
         return answer ? `사용자 답변: ${this.#vault.mask(answer)}` : '답변이 없습니다. finish로 끝내세요.';
       }
       case 'request_takeover': {
@@ -532,6 +571,10 @@ class JobRunner {
         return this.#screenshot();
       case 'save_key':
         return this.#saveKey(data as ToolInput<'save_key'>);
+      // 찾는 단계의 도구는 discover.ts가 처리한다. 이 단계의 도구 목록에도 없다.
+      case 'set_goal':
+      case 'propose_candidates':
+        return '이 단계에서 쓸 수 없는 도구입니다.';
       case 'finish':
         return this.#finish(data as ToolInput<'finish'>);
     }
@@ -582,7 +625,7 @@ const fingerprint = (i: Inspection) => JSON.stringify([originOf(i.url), identity
 
 function visibleFields({ fields }: Inspection): { label: string; value: string }[] {
   return fields
-    .filter((f) => f.type !== 'submit' && f.type !== 'button' && (f.value || isSecretField(f)))
+    .filter((f) => f.type !== 'submit' && f.type !== 'button' && !isConsentGiven(f) && (f.value || isSecretField(f)))
     .map((f) => ({ label: f.label || f.name || '이름 없는 항목', value: isSecretField(f) ? '(민감한 입력란이라 표시하지 않음)' : f.value }));
 }
 

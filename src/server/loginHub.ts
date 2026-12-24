@@ -7,13 +7,13 @@ interface Current { wait: Extract<LoginWait, { kind: 'login' }>; panel: LoginPan
 
 /** 로그인 대기 하나를 화면들과 이어 준다. 그림과 입력을 저장하거나 기록하지 않는다. */
 export class LoginHub {
-  readonly #session: BrowserSession;
+  readonly #session: () => BrowserSession;
   readonly #viewers = new Set<(message: PanelMessage) => void>();
   #current: Current | null = null;
   #last: PanelMessage | null = null;   // 나중에 열린 화면에 보여줄 마지막 상태
 
-  constructor(session: BrowserSession) {
-    this.#session = session;
+  constructor(session: BrowserSession | (() => BrowserSession)) {
+    this.#session = typeof session === 'function' ? session : () => session;
   }
 
   /** 화면을 연결한다. 돌려준 함수를 부르면 끊는다. */
@@ -45,7 +45,7 @@ export class LoginHub {
     const current: Current = { wait, panel: null, cancel };
     this.#current = current;
     if (wait.mode === 'panel') {
-      current.panel = new LoginPanel(this.#session, (frame) => {
+      current.panel = new LoginPanel(this.#session(), (frame) => {
         if (this.#current !== current) return;
         if (!frame) return this.#useWindow(current);
         const { id: frameId, ...rest } = frame;
@@ -59,7 +59,16 @@ export class LoginHub {
     this.#current = null;
     this.#send({ type: 'login.closed' });
     await current.panel?.stop();
+    await this.#hide();
     return answer;
+  }
+
+  async #hide() {
+    try {
+      await this.#session().hide();
+    } catch {
+      // 창이 이미 닫혔다
+    }
   }
 
   // 대기를 시작한 뒤 다른 출처로 옮겨 갔으면 그것도 알린다.
@@ -73,7 +82,7 @@ export class LoginHub {
     current.panel = null;
     void panel?.stop();
     this.#send({ type: 'login.window', waitId: wait.id, origin: wait.origin, ...(wait.warning ? { warning: wait.warning } : {}) });
-    void Promise.resolve().then(() => this.#session.page.bringToFront()).catch(() => {});
+    void Promise.resolve().then(() => this.#session().show()).catch(() => {});
   }
 
   /** 지금 대기 중인 로그인의 입력만 받는다. 늦게 도착했거나 다른 대기의 입력은 버린다. */

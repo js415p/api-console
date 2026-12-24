@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createAnthropicModel, verifyAnthropicKey } from '../../src/agent/anthropic.ts';
+import { createAnthropicModel, createAnthropicSearch, verifyAnthropicKey } from '../../src/agent/anthropic.ts';
 import { ModelSetupError, ModelUnavailableError } from '../../src/agent/model.ts';
 import { toolSpecs } from '../../src/agent/tools.ts';
 
@@ -72,4 +72,30 @@ it('키 확인은 토큰을 쓰지 않는 모델 조회로 한다', async () => 
     expect(error).toBeInstanceOf(ModelSetupError);
     expect(String(error)).not.toContain('fake-key');
   }
+});
+
+it('웹 검색 결과에서 주소와 제목, 인용문을 읽고, 멈추면 이어서 요청한다', async () => {
+  const bodies: { messages: { role: string; content: unknown }[]; tools: { type: string; max_uses: number }[] }[] = [];
+  const found = { type: 'web_search_tool_result', tool_use_id: 's', content: [{ type: 'web_search_result', url: 'https://a.kr/1', title: '대기오염정보', encrypted_content: 'x', page_age: null }, { type: 'web_search_result', url: 'https://b.kr/', title: '블로그', encrypted_content: 'y', page_age: null }] };
+  const replies = [
+    { ...message, stop_reason: 'pause_turn', content: [{ type: 'server_tool_use', id: 's', name: 'web_search', input: { query: '미세먼지' } }, found], usage: { ...message.usage, server_tool_use: { web_search_requests: 1, web_fetch_requests: 0 } } },
+    { ...message, stop_reason: 'end_turn', content: [{ type: 'text', text: '무료입니다', citations: [{ type: 'web_search_result_location', url: 'https://a.kr/1', title: '대기오염정보', encrypted_index: 'z', cited_text: '비용 무료' }] }] },
+  ];
+  const fetch = ((_: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(init?.body as string) as (typeof bodies)[number]);
+    return Promise.resolve(reply(replies.shift()));
+  }) as typeof globalThis.fetch;
+  const r = await createAnthropicSearch({ apiKey: 'fake-key', model: 'some-model', fetch }).search('미세먼지');
+  expect(r.results).toEqual([{ url: 'https://a.kr/1', title: '대기오염정보', snippet: '비용 무료' }, { url: 'https://b.kr/', title: '블로그', snippet: '' }]);
+  expect(r).toMatchObject({ searches: 1, usage: { inputTokens: 34, outputTokens: 10 } });
+  expect(bodies[0]?.tools).toEqual([expect.objectContaining({ type: 'web_search_20250305', max_uses: 1 })]);
+  expect(bodies[1]?.messages[1]).toMatchObject({ role: 'assistant', content: [{ type: 'server_tool_use' }, found] });   // 받은 그대로 돌려준다
+});
+
+it('검색 오류는 다시 시도할 수 있는 오류로, 검색이 꺼져 있으면 방법을 알린다', async () => {
+  const failing = (body: unknown, status = 200) => createAnthropicSearch({ apiKey: 'fake-key', fetch: (() => Promise.resolve(reply(body, status))) }).search('a');
+  const error = (code: string) => ({ ...message, stop_reason: 'end_turn', content: [{ type: 'web_search_tool_result', tool_use_id: 's', content: { type: 'web_search_tool_result_error', error_code: code } }] });
+  await expect(failing(error('unavailable'))).rejects.toBeInstanceOf(ModelUnavailableError);
+  expect((await failing(error('query_too_long'))).results).toEqual([]);
+  await expect(failing({ type: 'error', error: { type: 'invalid_request_error', message: 'Web search is not enabled for this organization' } }, 400)).rejects.toThrow('웹 검색이 꺼져');
 });

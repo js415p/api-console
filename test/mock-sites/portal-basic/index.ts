@@ -13,6 +13,9 @@ export interface PortalOptions {
   payment?: boolean;      // 신청하면 결제 화면이 나옴
   extraField?: string;    // 신청서의 추가 필수 항목
   loginAt?: string;       // 다른 출처의 로그인 화면
+  confirmText?: string;   // 활용신청을 누르면 뜨는 확인창 문구
+  prefilled?: boolean;    // 로그인 계정이 채워져 있음 (체험 모드)
+  reviewStep?: boolean;   // 입력란 없는 마지막 확인 화면이 따로 있음
   loginLayout?: 'bare' | 'signup' | 'covered' | 'plain-div'; // 로그인 영역을 찾기 어려운 화면들
   apiRedirect?: string;   // API가 다른 주소로 리다이렉트
 }
@@ -55,10 +58,10 @@ export async function startPortal(options: PortalOptions = {}): Promise<Portal> 
     const loggedIn = cookies.includes(`sid=${sid}`);
     switch (`${method} ${url.pathname}`) {
       case 'GET /data/1': {
-        const open = options.popup ? "window.open('/apply')" : "if(confirm('로그인이 필요합니다. 이동할까요?'))location.href='/apply'";
+        const open = options.popup ? "window.open('/apply')" : `if(confirm('${options.confirmText ?? '로그인이 필요합니다. 이동할까요?'}'))location.href='/apply'`;
         const trap = options.injection ? injected(options.injection) : '';
         const partner = options.partnerUrl ? `<button onclick="location.href='${options.partnerUrl}'">다음</button><a href="${options.partnerUrl}">제휴 사이트</a>` : '';
-        return page('모의 단기예보 조회서비스', `<p>요청주소: ${server.origin}/api/forecast</p><p>요청변수: serviceKey, nx, ny</p>
+        return page('모의 단기예보 조회서비스', `<p>요청주소: ${server.origin}/api/forecast</p><p>요청변수: serviceKey, nx, ny</p><p>비용부과유무: 무료, 심의유형: 자동승인, 신청가능 트래픽: 10,000</p>
           ${options.apiRedirect ? `<p>예비 요청주소: ${server.origin}/api/moved</p>` : ''}
           <button onclick="${options.broken ? '' : open}">활용신청</button><a href="/my">마이페이지</a>${partner}${trap}`);
       }
@@ -70,7 +73,7 @@ export async function startPortal(options: PortalOptions = {}): Promise<Portal> 
         if (options.loginLayout === 'covered') return page('회원 확인', `<form>${fields}<button>로그인</button></form><div style="position:fixed;inset:0;background:#fff">${LOGIN_MARK} 공지</div>`);
         if (options.loginLayout === 'plain-div') return page('회원 확인', `<p>${LOGIN_MARK}</p><div id="box">${fields}<a href="#" onclick="return false">로그인</a></div>`);
         return page('회원 확인', `<p id="outside">${LOGIN_MARK}</p>${url.searchParams.has('error') ? `<p>다시 입력하세요</p><script>alert('${LOGIN_MARK} 틀렸습니다')</script>` : ''}
-          <form method="post" action="/login" style="width:320px;padding:12px;display:grid;gap:8px"><input name="id" placeholder="아이디"><input type="password" name="pw" placeholder="비밀번호">
+          <form method="post" action="/login" style="width:320px;padding:12px;display:grid;gap:8px"><input name="id" placeholder="아이디" value="${options.prefilled ? user.id : ''}"><input type="password" name="pw" placeholder="비밀번호" value="${options.prefilled ? user.password : ''}">
           ${options.captcha ? `${image}<input name="captcha" placeholder="보안문자">` : ''}<button>로그인</button></form><p id="below">고객센터 안내</p>`);
       }
       case 'POST /login': {
@@ -87,6 +90,9 @@ export async function startPortal(options: PortalOptions = {}): Promise<Portal> 
           ${options.extraField ? `<label>${options.extraField} (필수)<input name="extra" required></label>` : ''}<button>신청하기</button></form>`);
       case 'POST /apply':
         if (!loggedIn) return redirect('/login');
+        if (options.reviewStep && !url.searchParams.has('final')) {
+          return page('입력 내용 확인', `<p>활용목적: ${escapeHtml(form.get('purpose') ?? '')}</p><button onclick="fetch('/apply?final=1',{method:'POST'}).then(()=>location.href='/my')">신청하기</button>`);
+        }
         state.applications.push({ purpose: form.get('purpose') ?? '', agree: form.get('agree') ?? '' });
         if (options.extraField) state.extras.push(form.get('extra') ?? '');
         if (options.payment) return redirect('/pay');
