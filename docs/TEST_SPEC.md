@@ -211,6 +211,7 @@ LIVE-05도 M4의 5개에 포함하며, 중복 신청 없이 기존 키를 저장
 | 요구사항 | 테스트 |
 |---|---|
 | SVC-1~2, SVC-4 | E2E-01, E2E-03, `test/unit/github.test.ts` |
+| SVC-3 | `test/flow/console.test.ts`의 SVC-3, 삭제는 E2E-05 |
 | REC-1~5 | EVAL-06~09, SAFE-16, E2E-02 |
 | AGT-1 | EVAL-06, LIVE-03 |
 | AGT-2 | FLOW-01, EVAL-05 |
@@ -223,7 +224,7 @@ LIVE-05도 M4의 5개에 포함하며, 중복 신청 없이 기존 키를 저장
 | AUTH-3 | FLOW-04, SAFE-04~05 |
 | AUTH-4 | PANEL-05 |
 | KEY-1~4 | SAFE-03, FLOW-14, UNIT-14~15, E2E-05 |
-| AI-1~4 | UNIT-16~17, E2E는 M7에서 추가 |
+| AI-1~4 | UNIT-16~17, `test/flow/console.test.ts`의 "처음 쓸 때" |
 | NFR-1~4 | SAFE 전체, FLOW-11, L2 지표, FLOW-13 |
 
-SVC-3(P1)은 구현할 때 테스트를 추가한다. NFR-5는 M8에서 두 운영체제로 직접 확인한다.
+NFR-5는 M8에서 두 운영체제로 직접 확인한다.

@@ -1,15 +1,16 @@
 # API 콘솔
 
 내 서비스에 필요한 데이터 API를 에이전트가 찾고, 신청하고, 키를 받아 연결해 주는 로컬 웹 콘솔입니다.
-현재는 **프로토타입 개발 중**입니다. 콘솔 화면(M7)과 API 찾기, 추천(M5)까지 만들었고, 아래는 아직 확인하지 못했습니다.
+현재는 **프로토타입 개발 중**입니다. 콘솔 화면, API 찾기와 추천, GitHub 저장소 연결까지 만들었고 모의 사이트에서는 끝까지 동작합니다. 아래는 아직 확인하지 못했습니다.
 
 - 실제 AI 모델의 성공률 (AI 키를 등록한 뒤 `npm run eval`)
 - 실제 발급 사이트에서의 신청과 로그인 패널
 - 실제 웹 검색으로 API를 찾고 추천하는 품질
+- macOS에서의 실행
 
 ## 실행
 
-Windows에서는 `start-demo.cmd`(체험) 또는 `start.cmd`(실제)를 더블클릭하면 됩니다. 브라우저가 자동으로 열립니다.
+Windows에서는 `start-demo.cmd`(체험) 또는 `start.cmd`(실제)를, macOS에서는 `start-demo.command` 또는 `start.command`를 더블클릭하면 됩니다. 브라우저가 자동으로 열립니다. 자동으로 열지 않으려면 명령 뒤에 `-- --no-open`을 붙입니다.
 
 ```bash
 npm install
@@ -64,14 +65,15 @@ AGENT_MODEL=
 
 변수 이름을 일부러 `ANTHROPIC_API_KEY`와 다르게 했습니다. 그 이름을 셸에 설정하면 Claude Code가 구독 대신 API 키를 쓸 수 있기 때문입니다.
 
-## Claude Code로 시작하기
+## 개발하기
 
-1. 이 폴더를 VS Code로 열고 `git init` 후 첫 커밋을 만듭니다.
-2. Claude Code에 다음처럼 요청합니다.
+코드를 바꾼 뒤에는 모두 통과하는지 확인합니다. 흐름 테스트에는 Chrome이 필요하고, 인터넷과 AI 키는 쓰지 않습니다.
 
-   > docs/PLAN.md의 M0을 진행해줘. 시작하기 전에 계획을 먼저 보여줘.
+```bash
+npm run typecheck && npm run lint && npm test && npm run test:flow
+```
 
-3. 이후에는 `/next-task`로 한 작업씩 진행합니다.
+Claude Code에서는 `/next-task`로 한 작업씩 진행합니다.
 
 | 스킬 | 언제 쓰나 |
 |---|---|

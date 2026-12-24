@@ -38,7 +38,7 @@
 src/
   shared/      types.ts, schemas.ts          화면과 서버가 함께 쓰는 타입
   agent/       loop.ts(신청), discover.ts(찾기), recommend.ts(추천), search.ts, cost.ts, ask.ts(재시도), phases.ts, tools.ts, prompt.ts, policy.ts, model.ts, anthropic.ts, openai.ts, gemini.ts, catalog.ts(내장 API 목록), github.ts(저장소 읽기), describe.ts(서비스 내용 정리), aiSettings.ts, render.ts, testCall.ts
-  browser/     address.ts, session.ts, snapshot.ts, human.ts, loginPanel.ts, dialogs.ts
+  browser/     address.ts, session.ts, snapshot.ts, human.ts, loginPanel.ts
   secrets/     redact.ts, vault.ts, keyStore.ts, envFile.ts
   jobs/        manager.ts, candidate.ts
   server/      main.ts(실행), console.ts(조립), index.ts(접속 검사), auth.ts, routes.ts, gateway.ts, loginHub.ts

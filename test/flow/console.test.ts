@@ -402,6 +402,7 @@ it('문장만 적으면 후보를 보여주고, 한 번 고른 뒤 로그인과 
   await loginInPanel();
   await button(SUBMIT).click();
   await page.locator('.connection .status.ok').waitFor();
+  expect(await page.locator('.connection').innerText()).toContain('모의 기관');
   expect(portal.applications).toHaveLength(1);
 });
 
@@ -466,4 +467,35 @@ it('저장소 없이 만들었던 서비스에도 저장소를 연결할 수 있
   await button('연결', true).click();
   await page.getByText('산책하기 좋은 시간을 알려 주는 개인용 웹 앱입니다').waitFor();
   expect(app.manager.services()).toMatchObject([{ name: '날씨 앱', repo: { fullName: 'me/walk' } }]);
+});
+
+it('SVC-3 서비스 이름과 설명을 고치고, 취소하면 그대로 둔다', async () => {
+  await boot();
+  const edit = async (name: string, description: string) => {
+    await button('수정', true).click();
+    await page.getByLabel('이름').fill(name);
+    await page.getByLabel('무엇을 만들고 있나요?').fill(description);
+  };
+  await edit('버릴 이름', '버릴 설명');
+  await button('취소', true).click();
+  await page.locator('dialog').waitFor({ state: 'detached' });
+  expect(app.manager.services()).toMatchObject([{ name: '날씨 앱', description: '날씨 앱을 만듭니다' }]);
+  await edit('우산 알리미', '비가 오면 우산을 챙기라고 알려 주는 앱');
+  await button('저장', true).click();
+  await page.getByRole('heading', { name: '우산 알리미', level: 1 }).waitFor();
+  expect(app.manager.services()).toMatchObject([{ name: '우산 알리미', description: '비가 오면 우산을 챙기라고 알려 주는 앱' }]);
+});
+
+it('좁은 화면에서는 서비스 목록을 접고, 사용자 패널을 기록 위에 두며, 가로로 넘치지 않는다', async () => {
+  await boot();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await page.getByRole('heading', { name: '날씨 앱', level: 1 }).waitFor();
+  expect(await button('서비스 추가').isVisible()).toBe(false);
+  await request();
+  await docket('login').waitFor();
+  const [panel, log] = [await docket('login').boundingBox(), await page.locator('.log').boundingBox()];
+  if (!panel || !log) throw new Error('위치를 알 수 없습니다');
+  expect(panel.y + panel.height).toBeLessThanOrEqual(log.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });

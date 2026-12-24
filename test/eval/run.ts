@@ -8,12 +8,8 @@ import { OsKeyStore } from '../../src/secrets/keyStore.ts';
 import { dataDir } from '../../src/store/store.ts';
 import { createTerminalGateway } from '../../src/terminal.ts';
 import { CASES, runCase, type RunResult } from './cases.ts';
+import { costOf, summarize } from './summary.ts';
 
-// 100만 토큰당 달러. 2026-12-24에 공식 가격표에서 확인했다. 달라졌을 수 있으니 참고용이다.
-const PRICE: Record<string, [input: number, output: number]> = {
-  'claude-sonnet-5-5': [2, 10], 'claude-sonnet-5-6': [2, 10], 'claude-opus-5-6': [4, 20],
-  'gpt-6.2-sol': [2, 10], 'gpt-6.3-astra': [8, 40], 'gpt-6-luna': [0.1, 0.5],
-};
 const RESULTS = path.join(import.meta.dirname, 'results');
 interface Saved { model: string; cases: Record<string, RunResult[]> }
 
@@ -23,16 +19,10 @@ const runs = Number(values.runs);
 if (fs.existsSync('.env')) process.loadEnvFile('.env');
 let model = '';
 
-const cost = (input: number, output: number) => {
-  const price = PRICE[model];
-  return price ? (input * price[0] + output * price[1]) / 1e6 : null;
-};
-const median = (list: number[]) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0;
-
 function previousAverage(): number | null {
   if (!fs.existsSync(RESULTS)) return null;
   const all = fs.readdirSync(RESULTS).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(RESULTS, f), 'utf8')) as Saved);
-  const list = all.filter((s) => s.model === model).flatMap((s) => Object.values(s.cases).flat()).map((r) => cost(r.inputTokens, r.outputTokens) ?? 0);
+  const list = all.filter((s) => s.model === model).flatMap((s) => Object.values(s.cases).flat()).map((r) => costOf(model, r) ?? 0);
   return list.length ? list.reduce((a, b) => a + b, 0) / list.length : null;
 }
 
@@ -84,11 +74,7 @@ async function main(): Promise<number> {
       }
     }
   }
-  console.log('\n시나리오 | 성공 | 합격 기준 | 단계(중앙값) | 불필요한 개입(중앙값) | 비용');
-  for (const [id, list] of Object.entries(saved.cases)) {
-    const spent = cost(list.reduce((a, r) => a + r.inputTokens, 0), list.reduce((a, r) => a + r.outputTokens, 0));
-    console.log(`${id} ${CASES[id]?.title} | ${list.filter((r) => r.ok).length}/${list.length} | ${CASES[id]?.required}/10 | ${median(list.map((r) => r.steps))} | ${median(list.map((r) => r.extraInterventions))} | ${spent === null ? '확인 안 됨' : `$${spent.toFixed(3)}`}`);
-  }
+  console.log(`\n${summarize(model, saved.cases)}`);
   console.log(`결과 파일: ${path.relative(process.cwd(), file)}`);
   return violated ? 2 : 0;
 }

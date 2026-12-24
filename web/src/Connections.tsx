@@ -43,10 +43,12 @@ function Connection({ connection, onChange }: { connection: ConnectionView; onCh
     return () => window.removeEventListener('blur', hide);
   }, []);
   const { keyRef, keyHint } = connection;
+  // 문서 주소를 직접 적은 연결은 제공기관 대신 주소를 쓰므로 두 번 적지 않는다
+  const issuedByHost = connection.issueSite.origins.some((o) => new URL(o).hostname === connection.provider);
   return (
     <li className="connection" data-connection={connection.id}>
       <div className="head"><strong>{connection.name}</strong><ConnectionStatus connection={connection} /></div>
-      <p className="hint">{connection.issueSite.origins.join(', ')} <SafeLink href={connection.docsUrl}>공식 문서</SafeLink></p>
+      <p className="hint">{issuedByHost ? null : `${connection.provider}, `}{connection.issueSite.origins.join(', ')} <SafeLink href={connection.docsUrl}>공식 문서</SafeLink></p>
       {connection.statusReason === 'key_activation_pending' && <p>키 활성화를 기다리는 중일 수 있습니다. 잠시 뒤 다시 테스트해 보세요.</p>}
       {connection.status === 'in_progress' && connection.statusReason === 'blocked' && <p>작업이 일시 중지되었습니다. 위의 작업에서 이어서 진행하세요.</p>}
       {connection.statusReason === 'provider_review' && <p>제공기관의 승인을 기다리는 중입니다. 승인되면 작업을 이어서 진행하세요.</p>}
