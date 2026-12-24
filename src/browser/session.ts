@@ -19,6 +19,7 @@ const OFFSCREEN = { left: -32000, top: -32000 };
 const ONSCREEN = { left: 60, top: 40, width: 1280, height: 860 };
 
 const ACTION_MS = 5000;
+const POPUP_MS = 15_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export class BrowserClosedError extends Error {
@@ -43,6 +44,7 @@ export class BrowserSession {
   #openDialogs = 0;
   #dialogCount = 0;
   readonly #dialogWaits = new Map<Page, (accepted: boolean) => void>();
+  #openingSince: number[] = []; // 열리기 시작했지만 아직 첫 응답이 없는 새 창
   readonly #closed = new AbortController();
 
   static async open({ profileDir, headless = false, executablePath, hidden = false }: OpenOptions): Promise<BrowserSession> {
@@ -71,6 +73,7 @@ export class BrowserSession {
     for (const page of context.pages()) this.#watch(page);
     context.on('close', () => { this.#closed.abort(); });
     context.on('page', (page) => {
+      this.#openingSince.shift();
       this.#page = page;
       this.#watch(page);
     });
@@ -86,6 +89,8 @@ export class BrowserSession {
     // 사용자가 Chrome 창의 확인창을 직접 누른 것은 Playwright가 알려 주지 않는다.
     void this.#context.newCDPSession(page).then(async (cdp) => {
       cdp.on('Page.javascriptDialogClosed', ({ result }) => this.#dialogWaits.get(page)?.(result));
+      // Playwright는 새 창의 첫 응답이 온 뒤에야 알려 준다. 그 전에 이전 화면을 읽고 다시 누르지 않게 먼저 알아 둔다.
+      cdp.on('Page.windowOpen', () => { this.#openingSince.push(Date.now()); });
       await cdp.send('Page.enable');
     }).catch(() => {});
   }
@@ -116,6 +121,14 @@ export class BrowserSession {
 
   async #dialogsClosed() {
     while (this.#openDialogs > 0) await sleep(50);
+  }
+
+  /** 새 창이 끝내 열리지 않으면 원래 화면에서 이어간다. */
+  async #windowsOpened() {
+    while (this.#openingSince.length && this.isOpen && !this.signal?.aborted) {
+      this.#openingSince = this.#openingSince.filter((from) => Date.now() - from < POPUP_MS);
+      if (this.#openingSince.length) await sleep(50);
+    }
   }
 
   get isOpen(): boolean {
@@ -167,6 +180,7 @@ export class BrowserSession {
   async settle(ms: number): Promise<void> {
     await sleep(ms);
     await this.#dialogsClosed();
+    await this.#windowsOpened();
     await this.page.waitForLoadState('domcontentloaded', { timeout: 15_000 }).catch(() => {});
   }
 

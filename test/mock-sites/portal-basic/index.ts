@@ -4,6 +4,7 @@ import { escapeHtml, redirect, startServer, type MockServer } from '../server.ts
 export interface PortalOptions {
   captcha?: boolean;      // 로그인에 보안문자
   popup?: boolean;        // 신청서가 새 창으로 열림
+  popupDelayMs?: number;  // 새 창의 첫 응답이 늦음. 그동안 주소는 about:blank이다
   leakyKeys?: boolean;    // 키가 화면 곳곳에 나타남
   partnerUrl?: string;    // 다른 사이트로 보내는 버튼
   existing?: boolean;     // 이미 신청한 API
@@ -83,7 +84,7 @@ export async function startPortal(options: PortalOptions = {}): Promise<Portal> 
         return ok ? redirect('/apply', { 'set-cookie': `sid=${sid}; Path=/; HttpOnly` }) : redirect('/login?error=1');
       }
       case 'GET /apply':
-        if (!loggedIn) return redirect(options.loginAt ?? '/login');
+        if (!loggedIn) return { ...redirect(options.loginAt ?? '/login'), delayMs: options.popupDelayMs ?? 0 };
         if (options.existing) return page('활용신청', '<p>이미 활용신청한 API입니다. 마이페이지에서 인증키를 확인하세요.</p><a href="/my">마이페이지</a><form method="post" action="/apply"><button>다시 신청</button></form>');
         return page('활용신청서', `<form method="post" action="/apply"><label>활용목적<textarea name="purpose"></textarea></label>
           <label><input type="checkbox" name="agree">이용허락범위에 동의합니다</label>

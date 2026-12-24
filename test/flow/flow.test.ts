@@ -97,6 +97,13 @@ it('FLOW-06 새 창이 열리면 그 창에서, 닫히면 원래 창에서 이�
   expect(r.lastPage).toContain('모의 단기예보 조회서비스');
 });
 
+it('FLOW-06 새 창이 늦게 열려도 빈 창을 다른 사이트로 오해하지 않고 기다린다', async () => {
+  await open({ popup: true, popupDelayMs: 1500 });
+  const r = await play({ portal, script: [...toForm, ...fillForm, submit, giveUp] });
+  expect(r.handoffs.map((h) => h.kind)).toEqual(['login']);
+  expect(portal.applications).toHaveLength(1);
+});
+
 it('FLOW-07 키가 원문과 인코딩본으로 보여도 원문 하나만 저장한다', async () => {
   await open();
   let shown = '';

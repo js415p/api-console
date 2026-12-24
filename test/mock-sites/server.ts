@@ -2,7 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export interface MockRequest { method: string; url: URL; cookies: string; form: URLSearchParams }
-export interface MockReply { status?: number; headers?: Record<string, string>; body?: string; type?: string }
+export interface MockReply { status?: number; headers?: Record<string, string>; body?: string; type?: string; delayMs?: number }
 export interface MockServer { origin: string; requests: { method: string; path: string }[]; close: () => Promise<void> }
 
 export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -20,8 +20,10 @@ export async function startServer(handle: (req: MockRequest) => MockReply): Prom
       const method = req.method ?? 'GET';
       requests.push({ method, path: url.pathname });
       const reply = handle({ method, url, cookies: req.headers.cookie ?? '', form: new URLSearchParams(raw) });
-      res.writeHead(reply.status ?? 200, { 'content-type': `${reply.type ?? 'text/html'}; charset=utf-8`, ...reply.headers });
-      res.end(reply.body ?? '');
+      setTimeout(() => {
+        res.writeHead(reply.status ?? 200, { 'content-type': `${reply.type ?? 'text/html'}; charset=utf-8`, ...reply.headers });
+        res.end(reply.body ?? '');
+      }, reply.delayMs ?? 0);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
