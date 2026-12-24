@@ -1,0 +1,21 @@
+{
+  "name": "apikit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "공공데이터 API 활용신청을 도와주는 로컬 에이전트 CLI",
+  "type": "module",
+  "bin": {
+    "apikit": "src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0",
+    "playwright": "^1.50.0"
+  }
+}

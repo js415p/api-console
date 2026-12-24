@@ -1,0 +1,171 @@
+# 구조
+
+## 1. 전체 그림
+
+```text
+[사용자 PC]
+  콘솔 화면 (React, localhost)
+      │  HTTP + WebSocket
+  로컬 서버 (Fastify)
+      ├─ 작업 관리자 ── 에이전트 ──────────► AI 모델 API (가린 화면만)
+      │                   │
+      │                정책 검사
+      │                   │
+      ├─ 브라우저 계층 (Playwright) ─► 작업용 Chrome ─► 발급 사이트
+      ├─ 키 저장소 (운영체제 보안 저장소)
+      └─ 데이터 저장소 (JSON 파일, 키 원문 없음)
+```
+
+## 2. 기술 선택
+
+| 영역 | 선택 | 이유 |
+|---|---|---|
+| 언어 | TypeScript, Node.js 22+ | 서버, 화면, 브라우저 조작을 한 언어로 |
+| 브라우저 | Playwright, 설치된 Chrome 우선 | 시제품에서 검증. 별도 프로필로 사용자 Chrome과 분리 |
+| 서버 | Fastify, `@fastify/websocket` | 작고 타입 지원이 좋음 |
+| 화면 | React, Vite | 일반적인 선택 |
+| 검사 | zod | 모델 응답과 요청을 같은 방식으로 검사 |
+| 데이터 | JSON 파일 + 원자적 쓰기 | 프로토타입 규모에 충분. `Store` 인터페이스로 감싸 교체 가능 |
+| 키 | 운영체제 보안 저장소 | `KeyStore` 인터페이스 뒤에 둔 `@napi-rs/keyring`. 2026-12에도 갱신되고 macOS, Windows용 바이너리를 제공한다. `keytar`는 2022년에 보관 처리돼 제외. 저장소를 못 쓰면 파일로 대신하지 않고 실패한다 |
+| 모델 | `@anthropic-ai/sdk` | 도구 호출 사용. 모델 이름은 환경변수로 |
+| 테스트 | Vitest | L0, L1 공용 |
+
+버전은 M0에서 설치할 때의 안정 버전으로 정하고 lockfile을 커밋한다.
+
+## 3. 폴더
+
+```text
+src/
+  shared/      types.ts, schemas.ts          화면과 서버가 함께 쓰는 타입
+  agent/       loop.ts, phases.ts, tools.ts, prompt.ts, policy.ts, model.ts, render.ts, testCall.ts
+  browser/     address.ts, session.ts, snapshot.ts, human.ts, loginPanel.ts, dialogs.ts
+  secrets/     redact.ts, vault.ts, keyStore.ts, envFile.ts
+  jobs/        manager.ts, waits.ts
+  server/      index.ts, routes.ts, socket.ts, auth.ts
+  store/       store.ts
+  cli.ts       터미널용 UserGateway. 콘솔 없이 에이전트 실행(M3)
+web/           React 콘솔
+test/
+  unit/        L0
+  flow/        L1
+  eval/        L2 실행기와 시나리오
+  mock-sites/  모의 발급 사이트
+  demo/        모의 사이트로 흐름을 직접 해보는 실행기
+reference/apikit/   읽기 전용
+```
+
+**의존 방향:** `server → jobs → agent → browser, secrets → shared`. 반대로 가져오지 않는다. `agent`는 서버나 화면을 모르고, 사용자에게 묻는 일은 `UserGateway` 인터페이스로만 한다. 그래서 CLI, 콘솔, 테스트가 같은 에이전트를 쓴다.
+
+## 4. 핵심 타입
+
+```ts
+type ServiceId = string; type JobId = string; type ConnectionId = string;
+
+interface Service { id: ServiceId; name: string; description: string; plan: 'free'; createdAt: string }
+
+// 화면 표시: 미발급 | 진행 중 | 로그인 필요 | 승인 필요 | 정상 | 오류
+type ApiStatus = 'not_issued' | 'in_progress' | 'needs_login' | 'needs_approval' | 'ok' | 'error';
+
+interface ApiConnection {
+  id: ConnectionId; serviceId: ServiceId;
+  name: string; provider: string; docsUrl: string; issueSite: IssueSite;
+  envName: string;            // 예: DATA_GO_KR_API_KEY
+  keyRef: string | null;      // KeyStore 참조. 키 원문을 넣지 않는다
+  status: ApiStatus; statusReason?: string;   // 예: 'key_activation_pending'
+  test?: TestRequest; lastTestedAt?: string;
+}
+
+interface IssueSite { name: string; origins: string[] }   // 사용자가 승인한 출처(프로토콜+호스트+포트)
+
+interface Candidate {
+  name: string; provider: string; docsUrl: string; issueSite: IssueSite;
+  cost: 'free' | 'free_tier_no_card' | 'paid' | 'unknown';
+  quota: string | null; approval: 'auto' | 'manual' | null;
+  reason: string; evidenceUrls: string[];      // 에이전트가 실제로 연 페이지
+}
+
+type Phase = 'goal' | 'discover' | 'compare' | 'apply' | 'retrieve' | 'verify';
+type JobStatus = 'running' | 'waiting_user' | 'paused' | 'succeeded' | 'failed' | 'cancelled';
+
+interface Job {
+  id: JobId; serviceId: ServiceId; request: string;
+  phase: Phase; status: JobStatus; wait: UserWait | null;
+  goal?: string; chosen?: Candidate; connectionId?: ConnectionId;
+  steps: number; usage: { inputTokens: number; outputTokens: number };
+  result?: { code: ResultCode; message: string };
+}
+
+type UserWait =
+  | { kind: 'choice'; id: string; candidates: Candidate[] }
+  | { kind: 'login'; id: string; origin: string; mode: 'panel' | 'window' }
+  | { kind: 'approval'; id: string; action: string; origin: string; fields: { label: string; value: string }[]; agentNote?: string }
+  | { kind: 'question'; id: string; question: string }
+  | { kind: 'takeover'; id: string; reason: string };
+
+type ResultCode = 'connected' | 'key_saved_test_pending' | 'provider_review' | 'no_free_api'
+  | 'user_rejected' | 'step_limit' | 'blocked' | 'cancelled' | 'internal_error';
+
+// 키가 들어갈 자리는 {KEY}로 쓴다. 경로, 쿼리, 헤더 중 한 곳에만 허용한다.
+interface TestRequest { method: 'GET'; url: string; headers?: Record<string, string> }
+
+interface UserGateway {
+  choose(c: Candidate[]): Promise<Candidate | null>;
+  approve(w: Extract<UserWait, { kind: 'approval' }>): Promise<boolean>;
+  ask(question: string): Promise<string | null>;
+  handoff(w: Extract<UserWait, { kind: 'login' | 'takeover' }>, signal?: AbortSignal): Promise<'done' | 'cancelled'>;
+}
+```
+
+`waiting_user`일 때만 `wait`가 있다. `ApiStatus`는 작업 상태에서 계산하며, 로그인 대기는 `needs_login`, 승인 대기는 `needs_approval`, 그 밖의 진행은 `in_progress`다.
+
+## 5. 서버 API
+
+모든 요청은 `SECURITY.md` 6장의 접속 검사를 거친다.
+
+| 메서드 | 경로 | 하는 일 |
+|---|---|---|
+| GET, POST | `/api/services` | 목록, 등록 |
+| PATCH, DELETE | `/api/services/:id` | 수정, 삭제 |
+| GET | `/api/services/:id/connections` | 연결된 API |
+| POST | `/api/services/:id/recommendations` | 추천 요청 |
+| POST | `/api/services/:id/jobs` | 작업 시작 `{ request }` |
+| GET | `/api/jobs/:id` | 작업 상태와 기록 |
+| POST | `/api/jobs/:id/respond` | 대기에 답하기 `{ waitId, value }` |
+| POST | `/api/jobs/:id/cancel` · `/resume` | 중단, 이어서 진행 |
+| POST | `/api/connections/:id/test` · `/reveal` · `/export` | 테스트, 키 보기, `.env` 내보내기 |
+
+`respond`의 `waitId`가 현재 대기와 다르면 409로 거절한다. 늦게 도착한 승인이 다른 동작에 적용되는 것을 막기 위해서다.
+
+**WebSocket `/ws`**
+
+| 방향 | 메시지 |
+|---|---|
+| 서버 → 화면 | `job.updated`, `job.log`, `connection.updated`, `login.frame`, `login.closed` |
+| 화면 → 서버 | `login.pointer`, `login.text`, `login.key` |
+
+`job.log`에는 가린 내용만 담는다. `login.*`은 저장하거나 로그에 남기지 않는다.
+
+## 6. 작업 실행
+
+- 작업용 Chrome은 하나이고 작업도 한 번에 하나만 실행한다. 실행 중에 새 요청이 오면 거절하고 알린다.
+- 작업은 단계가 바뀌거나 대기가 시작될 때 저장한다.
+- 재시작하면 `running`과 `waiting_user` 작업은 `paused`로 바꾼다. 이전 승인은 무효이며, 이어서 진행할 때 화면을 다시 읽고 필요한 승인을 새로 받는다.
+- 중단은 `AbortSignal`로 전달하고, 모든 브라우저 동작 직전에 확인한다.
+
+## 7. 시제품에서 옮겨 올 것
+
+| `reference/apikit/src` | 옮길 곳 | 바꿀 점 |
+|---|---|---|
+| `guard.js` | `agent/policy.ts`, `secrets/redact.ts` | 사이트 고정 대신 작업별 `IssueSite`로 검사 |
+| `browser.js` | `browser/*` | 로그인 대기를 콘솔 패널과 연결 |
+| `agent.js` | `agent/loop.ts`, `agent/tools.ts` | 단계 추가, 같은 동작 3회 실패 처리 |
+| `keys.js` | `secrets/*` | 키 형식 고정 대신 자리표시 방식(`SECURITY.md` 3장) |
+| `sites.js` | 쓰지 않음 | 사이트 힌트는 테스트를 통과한 뒤에 필요할 때만 |
+| `test/agent.test.js` | `test/flow/` | 모의 사이트를 별도 파일로 분리 |
+
+실제 공공데이터포털에서 2026-12-17에 확인한 사실은 다음과 같다.
+
+- 로그아웃 상태에서 `활용신청`을 누르면 브라우저 기본 확인창(`confirm`)이 뜨고, 수락하면 `auth.data.go.kr` 로그인 화면으로 이동한다.
+- 로그인 화면에는 아이디, 비밀번호, 보안문자 입력란과 네이버, 카카오 로그인 버튼이 있다.
+- 기상청 단기예보 상세 페이지: `https://www.data.go.kr/data/15084084/openapi.do`
+- 로그인 이후의 신청서와 마이페이지 구조는 **확인하지 못했다.**

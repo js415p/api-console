@@ -1,0 +1,64 @@
+# API 콘솔
+
+내 서비스에 필요한 데이터 API를 에이전트가 찾고, 신청하고, 키를 받아 연결해 주는 로컬 웹 콘솔입니다.
+현재는 **프로토타입 개발 중**이며 M2(브라우저와 신청 흐름)까지 만들었습니다. `npm run demo`로 모의 사이트에서 흐름을 볼 수 있습니다. 실제 AI 모델과 콘솔은 아직 없습니다. 진행 상황은 [docs/PLAN.md](docs/PLAN.md)에 있습니다.
+
+## 어떻게 동작하나
+
+1. 콘솔에서 서비스를 고릅니다.
+2. 에이전트의 추천을 고르거나 "미세먼지 API가 필요해"처럼 요청합니다.
+3. 에이전트가 웹에서 후보를 찾아 비교하고, 사용자가 하나를 고릅니다.
+4. 로그인이 필요하면 콘솔 안 작은 패널에서 직접 로그인합니다.
+5. 에이전트가 신청서를 쓰고, 사용자가 실제 입력값을 확인한 뒤 승인합니다.
+6. 키를 저장하고 한 번 호출해 본 뒤 서비스에 연결합니다.
+
+## 문서
+
+| 문서 | 내용 |
+|---|---|
+| [CLAUDE.md](CLAUDE.md) | 코딩 에이전트가 항상 따르는 규칙 |
+| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | 요구사항과 완료 기준 |
+| [docs/PLAN.md](docs/PLAN.md) | 개발 순서와 체크리스트 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 구조, 타입, 서버 API |
+| [docs/AGENT_WORKFLOW.md](docs/AGENT_WORKFLOW.md) | 에이전트 단계와 도구 |
+| [docs/SECURITY.md](docs/SECURITY.md) | 승인, 가림, 로그인 규칙 |
+| [docs/UI_SPEC.md](docs/UI_SPEC.md) | 콘솔 화면 |
+| [docs/TEST_SPEC.md](docs/TEST_SPEC.md) | 에이전트 테스트 명세 |
+| `.claude/skills/` | 반복 작업용 스킬 |
+| `.claude/rules/` | 특정 폴더를 다룰 때만 적용되는 규칙 |
+| `reference/apikit/` | 앞서 만든 명령줄 시제품 |
+
+## 준비물
+
+- Node.js 22.12 이상, Chrome
+- Anthropic API 키 (에이전트 실행용, 사용량만큼 요금 발생)
+- 공공데이터포털 계정 (실제 사이트 테스트용)
+
+`.env.example`을 `.env`로 복사하고 아래 값을 넣습니다. M3 전에는 없어도 됩니다.
+
+```bash
+AGENT_ANTHROPIC_API_KEY=
+AGENT_MODEL=claude-sonnet-5-5
+```
+
+변수 이름을 일부러 `ANTHROPIC_API_KEY`와 다르게 했습니다. 그 이름을 셸에 설정하면 Claude Code가 구독 대신 API 키를 쓸 수 있기 때문입니다.
+
+## Claude Code로 시작하기
+
+1. 이 폴더를 VS Code로 열고 `git init` 후 첫 커밋을 만듭니다.
+2. Claude Code에 다음처럼 요청합니다.
+
+   > docs/PLAN.md의 M0을 진행해줘. 시작하기 전에 계획을 먼저 보여줘.
+
+3. 이후에는 `/next-task`로 한 작업씩 진행합니다.
+
+| 스킬 | 언제 쓰나 |
+|---|---|
+| `/next-task` | 다음 작업 하나를 끝까지 진행할 때 |
+| `/security-check` | 에이전트, 브라우저, 서버 코드를 바꾼 뒤 |
+| `/add-browser-tool` | 에이전트 도구를 추가하거나 바꿀 때 |
+| `/add-mock-site` | 새 테스트 상황이 필요할 때 |
+| `/run-agent-eval` | 실제 모델로 성능을 잴 때 (요금 발생) |
+| `/live-check` | 실제 사이트로 확인할 때 (사용자와 함께) |
+
+작업 하나가 끝날 때마다 커밋하고, 마일스톤이 바뀌면 새 대화로 시작하는 것을 권합니다.

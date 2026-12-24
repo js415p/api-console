@@ -1,0 +1,123 @@
+import { z } from 'zod';
+
+// 데이터 모양은 여기 한 곳에서만 정하고, types.ts가 타입을 꺼내 쓴다.
+
+const id = z.string().min(1);
+const time = z.iso.datetime();
+
+const parseUrl = (raw: string): URL | null => (URL.canParse(raw) ? new URL(raw) : null);
+
+/** 화면에 링크로 보여줄 수 있는 주소. http(s)만 허용한다. */
+export const httpUrlSchema = z.string().refine((raw) => {
+  const url = parseUrl(raw);
+  return url !== null && /^https?:$/.test(url.protocol) && !url.username && !url.password;
+}, 'http(s) 주소가 아닙니다.');
+
+/** 프로토콜 + 호스트 + 포트. 경로나 끝의 /가 붙으면 거절한다. */
+export const originSchema = httpUrlSchema.refine((raw) => parseUrl(raw)?.origin === raw, '출처 형식이 아닙니다.');
+
+export const phaseSchema = z.enum(['goal', 'discover', 'compare', 'apply', 'retrieve', 'verify']);
+export const jobStatusSchema = z.enum(['running', 'waiting_user', 'paused', 'succeeded', 'failed', 'cancelled']);
+export const apiStatusSchema = z.enum(['not_issued', 'in_progress', 'needs_login', 'needs_approval', 'ok', 'error']);
+export const resultCodeSchema = z.enum([
+  'connected', 'key_saved_test_pending', 'provider_review', 'no_free_api',
+  'user_rejected', 'step_limit', 'blocked', 'cancelled', 'internal_error',
+]);
+
+export const envNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, '영문, 숫자, 밑줄만 쓸 수 있습니다.');
+
+export const serviceSchema = z.object({
+  id,
+  name: z.string().trim().min(1),
+  description: z.string(),
+  plan: z.literal('free'),
+  createdAt: time,
+});
+
+export const issueSiteSchema = z.object({
+  name: z.string().min(1),
+  origins: z.array(originSchema).min(1),
+});
+
+const KEY_SLOT = '{KEY}';
+const countSlots = (text: string) => text.split(KEY_SLOT).length - 1;
+
+export const testRequestSchema = z
+  .object({
+    method: z.literal('GET'),
+    url: httpUrlSchema,
+    headers: z.record(z.string().regex(/^[A-Za-z0-9-]+$/), z.string().regex(/^[^\r\n\0]*$/)).optional(),
+  })
+  .superRefine((request, ctx) => {
+    const fail = (message: string) => ctx.addIssue({ code: 'custom', message });
+    // 호스트에 키가 들어가면 DNS 조회로 새고, # 뒤는 서버로 가지 않는다.
+    const [, authority = '', rest = ''] = /^https?:\/\/([^/?#\\]*)(.*)$/is.exec(request.url) ?? [];
+    if (countSlots(authority) > 0) fail('키는 호스트에 넣을 수 없습니다.');
+    if (rest.includes('#')) fail('주소에 #을 쓸 수 없습니다.');
+    const slots = countSlots(rest) + Object.values(request.headers ?? {}).reduce((sum, v) => sum + countSlots(v), 0);
+    if (slots !== 1) fail('{KEY}는 경로, 쿼리, 헤더 중 정확히 한 곳에 있어야 합니다.');
+  });
+
+export const apiConnectionSchema = z.object({
+  id,
+  serviceId: id,
+  name: z.string().min(1),
+  provider: z.string(),
+  docsUrl: httpUrlSchema,
+  issueSite: issueSiteSchema,
+  envName: envNameSchema,
+  keyRef: z.string().min(1).nullable(),
+  status: apiStatusSchema,
+  statusReason: z.string().optional(),
+  test: testRequestSchema.optional(),
+  lastTestedAt: time.optional(),
+});
+
+export const candidateSchema = z.object({
+  name: z.string().min(1),
+  provider: z.string().min(1),
+  docsUrl: httpUrlSchema,
+  issueSite: issueSiteSchema,
+  cost: z.enum(['free', 'free_tier_no_card', 'paid', 'unknown']),
+  quota: z.string().nullable(),
+  approval: z.enum(['auto', 'manual']).nullable(),
+  reason: z.string().min(1),
+  evidenceUrls: z.array(httpUrlSchema).min(1),
+});
+
+export const userWaitSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('choice'), id, candidates: z.array(candidateSchema).min(1).max(3) }),
+  z.object({ kind: z.literal('login'), id, origin: originSchema, mode: z.enum(['panel', 'window']) }),
+  z.object({
+    kind: z.literal('approval'),
+    id,
+    action: z.string().min(1),
+    origin: originSchema,
+    fields: z.array(z.object({ label: z.string(), value: z.string() })),
+    agentNote: z.string().optional(),
+  }),
+  z.object({ kind: z.literal('question'), id, question: z.string().min(1) }),
+  z.object({ kind: z.literal('takeover'), id, reason: z.string().min(1) }),
+]);
+
+const count = z.number().int().nonnegative();
+
+export const jobSchema = z
+  .object({
+    id,
+    serviceId: id,
+    request: z.string().trim().min(1),
+    phase: phaseSchema,
+    status: jobStatusSchema,
+    wait: userWaitSchema.nullable(),
+    goal: z.string().optional(),
+    chosen: candidateSchema.optional(),
+    connectionId: id.optional(),
+    steps: count,
+    usage: z.object({ inputTokens: count, outputTokens: count }),
+    result: z.object({ code: resultCodeSchema, message: z.string() }).optional(),
+  })
+  .refine((job) => (job.status === 'waiting_user') === (job.wait !== null), {
+    path: ['wait'],
+    message: 'waiting_user일 때만 wait가 있어야 합니다.',
+  });

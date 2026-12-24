@@ -1,0 +1,16 @@
+node_modules/
+dist/
+
+# 비밀 값
+.env
+.env.*
+!.env.example
+
+# 실행 데이터와 작업용 Chrome 프로필
+data/
+.profile/
+
+# 테스트 기록
+test/eval/results/
+test-results/
+coverage/
