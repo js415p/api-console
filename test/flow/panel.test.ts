@@ -126,7 +126,12 @@ it('PANEL-01 패널로 아이디, 비밀번호, 보안문자를 넣으면 로그
   await page.waitForTimeout(500);
   answer = portal.captchaAnswer();
   for (const [name, value] of [['[name=id]', portal.user.id], ['[name=pw]', portal.user.password], ['[name=captcha]', answer]] as const) {
-    await press(page, name);
+    // 새 화면의 그림이 아직 오지 않았으면 패널은 오래된 그림을 누른 것을 버린다. 사용자처럼 다시 누른다.
+    await until(async () => {
+      await press(page, name);
+      await page.waitForTimeout(100);
+      return session.page.locator(name).evaluate((el) => el === document.activeElement);
+    }, `${name} 선택`);
     await page.keyboard.insertText(value);
   }
   await until(async () => (await valueOf('captcha')) === answer, '보안문자 입력');

@@ -18,11 +18,13 @@ let systems: string[];
 let choices: Candidate[][];
 let questions: string[];
 let actions: string[];
+let modelError: string; // 실패하면 원인을 볼 수 있게 남긴다. 작업 결과에는 오류의 종류만 있다
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'api-console-find-'));
   portal = await startPortal();
   docs = await startDocsMixed([{ title: '모의 단기예보', url: portal.docsUrl, snippet: '날씨 예보 무료' }]);
   [systems, choices, questions, actions] = [[], [], [], []];
+  modelError = '';
 });
 afterEach(async () => {
   await portal.close();
@@ -38,11 +40,16 @@ async function boot(script: Step[], pick: Pick, keys = new MemoryKeyStore(), ans
       systems.push(system);
       const step = steps.shift();
       if (!step) throw new Error('준비한 응답이 끝났습니다.');
-      const made = typeof step === 'function' ? step(prompt) : step;
-      if (!Array.isArray(made)) throw new Error('도구 호출만 쓴다');
-      const { find, ...input } = (made[1] ?? {}) as Record<string, unknown> & { find?: string };
-      if (find) input.ref = refOf(prompt, find);
-      return Promise.resolve({ toolCalls: [{ name: made[0], input }], text: '', usage: { inputTokens: 5, outputTokens: 1 } });
+      try {
+        const made = typeof step === 'function' ? step(prompt) : step;
+        if (!Array.isArray(made)) throw new Error('도구 호출만 쓴다');
+        const { find, ...input } = (made[1] ?? {}) as Record<string, unknown> & { find?: string };
+        if (find) input.ref = refOf(prompt, find);
+        return Promise.resolve({ toolCalls: [{ name: made[0], input }], text: '', usage: { inputTokens: 5, outputTokens: 1 } });
+      } catch (error) {
+        modelError = String(error);
+        throw error;
+      }
     },
   };
   const browser = await BrowserSession.open({ profileDir: path.join(dir, 'profile'), headless: true, ...(process.env.TEST_CHROME_PATH ? { executablePath: process.env.TEST_CHROME_PATH } : {}) });
@@ -72,7 +79,7 @@ it('문장으로 요청하면 찾고, 한 번 고르면 신청과 연결까지 �
   const { manager, browser } = await boot([...seek(), ...rest()], (c) => { before = manager.connections('s1').length; return c[0] ?? null; });
   const job = await manager.start(ask);
   await browser.close();
-  expect(job).toMatchObject({ status: 'succeeded', result: { code: 'connected' }, goal: '서울 시간대별 날씨 예보', chosen: { docsUrl: portal.docsUrl, cost: 'free' } });
+  expect(job, `${job.result?.message} ${modelError}`).toMatchObject({ status: 'succeeded', result: { code: 'connected' }, goal: '서울 시간대별 날씨 예보', chosen: { docsUrl: portal.docsUrl, cost: 'free' } });
   expect(before).toBe(0);                         // 고르기 전에는 연결도 신청도 없다
   expect(choices).toHaveLength(1);
   expect(actions).toHaveLength(1);                // 신청 제출만 승인받는다. 테스트 호출은 고를 때 알렸다
