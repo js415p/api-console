@@ -30,6 +30,8 @@ export const serviceSchema = z.object({
   id,
   name: z.string().trim().min(1),
   description: z.string(),
+  /** 이름과 설명을 읽어 온 저장소 */
+  repo: z.object({ fullName: z.string().min(1), private: z.boolean(), readAt: time }).optional(),
   plan: z.literal('free'),
   createdAt: time,
 });

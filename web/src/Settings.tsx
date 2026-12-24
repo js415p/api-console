@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api, type Settings } from './api.ts';
+import { GithubToken } from './RepoForm.tsx';
 import { ErrorText, SafeLink, useAction } from './ui.tsx';
 
 export function DataNotice({ model }: { model: string }) {
@@ -9,6 +10,7 @@ export function DataNotice({ model }: { model: string }) {
       <li>로그인 화면과 비밀번호는 AI에 보내지 않고 저장하지도 않습니다.</li>
       <li>AI 사용 요금은 등록한 키의 계정에 나옵니다. API를 찾거나 추천받을 때 쓰는 웹 검색에는 검색 요금이 따로 붙습니다. Gemini는 웹 검색 대신 내장된 공공 API 목록에서 찾습니다.</li>
       <li>API를 찾거나 추천받을 때 서비스 이름과 설명, 연결된 API 이름을 보냅니다.</li>
+      <li>GitHub 저장소를 연결하면 README 같은 md 파일, 설정 파일, 폴더 구조를 AI에 보내 서비스 내용을 정리합니다. 비공개 저장소도 같습니다. 소스 코드 내용은 보내지 않습니다.</li>
       <li>받은 키는 이 컴퓨터의 보안 저장소에만 둡니다.</li>
     </ul>
   );
@@ -62,6 +64,11 @@ export function SettingsPage({ settings, onChange }: { settings: Settings; onCha
             {ai.source === 'user' && <button type="button" className="plain" disabled={other.busy} onClick={() => void other.run(async () => { onChange(await api.removeAi()); setMessage('등록한 키를 이 컴퓨터에서 지웠습니다.'); })}>등록한 키 지우기</button>}</div>
         </form>
         </>}
+      </section>
+      <section aria-labelledby="github"><h2 id="github">GitHub</h2>
+        {settings.github ? <><p><span className="status ok">연결됨</span> 서비스를 추가할 때 저장소를 목록에서 고를 수 있습니다.</p>
+          <div className="row"><button type="button" className="plain" disabled={other.busy} onClick={() => void other.run(async () => onChange(await api.disconnectGithub()))}>연결 끊기</button></div></>
+          : <><p>공개 저장소는 연결하지 않아도 주소만으로 읽을 수 있습니다. 비공개 저장소를 쓰려면 연결하세요.</p><GithubToken onSettings={onChange} /></>}
       </section>
       <section aria-labelledby="data"><h2 id="data">데이터 전송</h2><DataNotice model={ai.model} /></section>
       <section aria-labelledby="login"><h2 id="login">발급 사이트 로그인</h2>

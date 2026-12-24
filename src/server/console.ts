@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AiSettings, type Providers } from '../agent/aiSettings.ts';
+import { Github } from '../agent/github.ts';
 import { BrowserSession, type OpenOptions } from '../browser/session.ts';
 import { JobManager, type JobManagerOptions } from '../jobs/manager.ts';
 import type { KeyStore } from '../secrets/keyStore.ts';
@@ -40,6 +41,8 @@ export interface ConsoleOptions {
   browser?: Pick<OpenOptions, 'headless' | 'executablePath'>;
   run?: JobManagerOptions['run'];
   providers?: Providers;
+  /** 시험과 체험에서 GitHub 대신 쓸 것 */
+  githubFetch?: typeof fetch;
   /** 체험 모드에서 요청란에 미리 채워 둘 내용 */
   example?: { request: string };
 }
@@ -73,7 +76,9 @@ export async function startConsole(options: ConsoleOptions): Promise<RunningCons
   const events = new ConsoleEvents();
   const hub = new LoginHub(opened);
   const gateway = new ConsoleGateway(hub, { show: async () => opened().show(), hide: async () => opened().hide() });
+  const github = new Github({ keyStore, fetch: options.githubFetch });
   const manager = new JobManager({
+    github,
     store: new JsonStore(path.join(dataDir, 'state.json')), keyStore, gateway, model: async () => (await connectAi()).client, search: async () => (await connectAi()).search, browser: openBrowser,
     run: { panel: true, ...run },
     onChange: (job) => {
@@ -85,7 +90,7 @@ export async function startConsole(options: ConsoleOptions): Promise<RunningCons
   const server = await startServer({
     hub, assets: options.assets, sources: [events], port: options.port ?? 0,
     routes: (app) => registerRoutes(app, {
-      manager, gateway, settings, testOrigins: run?.testOrigins,
+      manager, gateway, settings, github, testOrigins: run?.testOrigins,
       bringToFront: async () => opened().show(),
       example: options.example,
       logout: async () => {

@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, type ConnectionView, type Job, type Service } from './api.ts';
+import { api, type ConnectionView, type Job, type Service, type Settings } from './api.ts';
 import { Connections } from './Connections.tsx';
 import { JobView } from './JobView.tsx';
+import { RepoForm } from './RepoForm.tsx';
 import { Recommendations } from './Recommendations.tsx';
 import { socket } from './socket.ts';
-import { Dialog, ErrorText, ServiceForm, useAction } from './ui.tsx';
+import { Dialog, ErrorText, SafeLink, ServiceForm, useAction } from './ui.tsx';
 
-export function ServicePage({ service, jobs, onServices, onSettings, example }: { example?: { request: string } | undefined; service: Service; jobs: Job[]; onServices: () => Promise<void>; onSettings: () => void }) {
+export function ServicePage({ service, jobs, onServices, settings, onChange, onSettings, example }: { settings: Settings; onChange: (s: Settings) => void; example?: { request: string } | undefined; service: Service; jobs: Job[]; onServices: () => Promise<void>; onSettings: () => void }) {
   const [connections, setConnections] = useState<ConnectionView[] | null>(null);
-  const [open, setOpen] = useState<'edit' | 'delete' | null>(null);
+  const [open, setOpen] = useState<'edit' | 'repo' | 'delete' | null>(null);
   const [docsUrl, setDocsUrl] = useState('');
   const site = URL.canParse(docsUrl) && /^https?:$/.test(new URL(docsUrl).protocol) ? new URL(docsUrl).origin : '';
   const action = useAction();
   const remove = useAction();
+  const read = useAction();
   const load = useCallback(() => void api.connections(service.id).then(setConnections).catch(() => {}), [service.id]);
   useEffect(() => {
     load();
@@ -41,6 +43,11 @@ export function ServicePage({ service, jobs, onServices, onSettings, example }: 
         <button type="button" className="plain" onClick={() => setOpen('delete')}>삭제</button>
       </header>
       {service.description && <p className="lead">{service.description}</p>}
+      <div className="row repo">{service.repo ? <>
+        <SafeLink href={`https://github.com/${service.repo.fullName}`} />
+        <button type="button" className="plain" disabled={read.busy} onClick={() => void read.run(async () => { await api.readRepo(service.id); await onServices(); })}>{read.busy ? '읽는 중입니다' : '저장소 다시 읽기'}</button></>
+        : <button type="button" className="plain" onClick={() => setOpen('repo')}>GitHub 저장소 연결</button>}</div>
+      <ErrorText>{read.error}</ErrorText>
 
       {job && <JobView key={job.id} job={job} />}
 
@@ -63,6 +70,8 @@ export function ServicePage({ service, jobs, onServices, onSettings, example }: 
         </form>
       </section>
 
+      {open === 'repo' && <Dialog title="GitHub 저장소 연결" onClose={() => setOpen(null)}>
+        <RepoForm settings={settings} onSettings={onChange} submit="연결" onCancel={() => setOpen(null)} onSubmit={async (repo) => { await api.readRepo(service.id, repo); await onServices(); setOpen(null); }} /></Dialog>}
       {open === 'edit' && <Dialog title="서비스 수정" onClose={() => setOpen(null)}>
         <ServiceForm initial={service} submit="저장" onCancel={() => setOpen(null)} onSubmit={async (v) => { await api.editService(service.id, v); await onServices(); setOpen(null); }} /></Dialog>}
       {open === 'delete' && <Dialog title={`${service.name}을(를) 삭제할까요?`} onClose={() => setOpen(null)}>

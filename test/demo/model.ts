@@ -3,13 +3,14 @@ import type { SearchProvider, SearchResult } from '../../src/agent/search.ts';
 
 /** 모의 사이트에서만 통하는 간단한 규칙. AI가 아니며, 콘솔 화면을 요금 없이 체험하고 시험할 때 쓴다. */
 export function createDemoModel(): ModelClient {
-  const decide = (system: string, prompt: string): [string, Record<string, unknown>] => {
+  const decide = (system: string, prompt: string, tools: string[]): [string, Record<string, unknown>] => {
     const phase = /현재 단계: (\w+)/.exec(system)?.[1];
     const page = prompt.slice(prompt.lastIndexOf('현재 화면:'));
     const ref = (kind: string, name: string) => Number(new RegExp(`^\\[(\\d+)\\] ${kind} "${name}`, 'm').exec(page)?.[1] ?? 0);
     const result = /방금 결과: (.*)/.exec(prompt)?.[1] ?? '';
     if (/거절/.test(result) || /\(사용자가 거절\)/.test(page)) return ['finish', { code: 'user_rejected', message: '승인하지 않아 신청을 멈췄습니다.' }];
 
+    if (tools.includes('describe_service')) return ['describe_service', { name: /^# (.+)$/m.exec(prompt)?.[1] ?? '내 서비스', description: /^# .+\n+([^\n#=]+)/m.exec(prompt)?.[1] ?? '저장소에서 읽은 서비스입니다.' }];
     if (phase === 'goal') return ['set_goal', { goal: /요청: (.*)/.exec(system)?.[1] ?? '날씨 예보', assumptions: '전국 예보면 충분하다고 가정' }];
     if (phase === 'discover') {
       const found = /\n\d+\. 모의 단기예보\n +(\S+)/.exec(prompt)?.[1];
@@ -50,8 +51,8 @@ export function createDemoModel(): ModelClient {
     return ['finish', { code: 'blocked', message: '체험 모드에서는 모의 사이트의 정해진 화면만 다룰 수 있습니다.' }];
   };
   return {
-    next: ({ system, prompt }) => {
-      const [name, input] = decide(system, prompt);
+    next: ({ system, prompt, tools }) => {
+      const [name, input] = decide(system, prompt, tools.map((t) => t.name));
       return Promise.resolve({ toolCalls: [{ name, input }], text: '', usage: { inputTokens: Math.round(prompt.length / 2), outputTokens: 40 } });
     },
   };

@@ -11,6 +11,8 @@ export type ApiStatus = z.infer<typeof s.apiStatusSchema>;
 export type ResultCode = z.infer<typeof s.resultCodeSchema>;
 
 export type Service = z.infer<typeof s.serviceSchema>;
+/** 목록에서 고를 수 있는 저장소 */
+export interface RepoChoice { fullName: string; private: boolean }
 export type IssueSite = z.infer<typeof s.issueSiteSchema>;
 export type ApiConnection = z.infer<typeof s.apiConnectionSchema>;
 export type Candidate = z.infer<typeof s.candidateSchema>;

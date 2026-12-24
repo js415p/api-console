@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, messageOf, type Job, type Service, type Settings } from './api.ts';
 import { JobView } from './JobView.tsx';
+import { RepoForm } from './RepoForm.tsx';
 import { ServicePage } from './ServicePage.tsx';
 import { DataNotice, SettingsPage } from './Settings.tsx';
 import { socket } from './socket.ts';
-import { Dialog, ErrorText, JobStatus, ServiceForm, useAction } from './ui.tsx';
+import { Dialog, ErrorText, JobStatus, useAction } from './ui.tsx';
 
 type Page = { at: 'service'; id: string } | { at: 'jobs' } | { at: 'settings' };
 
@@ -113,13 +114,13 @@ export function App() {
 
         {page?.at === 'jobs' && <JobsPage jobs={jobs} services={services ?? []} />}
         {page?.at === 'settings' && settings && <SettingsPage settings={settings} onChange={setSettings} />}
-        {service && settings && <ServicePage key={service.id} service={service} jobs={jobs} onServices={loadServices} onSettings={() => go({ at: 'settings' })} example={settings?.example} />}
+        {service && settings && <ServicePage key={service.id} service={service} jobs={jobs} onServices={loadServices} settings={settings} onChange={setSettings} onSettings={() => go({ at: 'settings' })} example={settings?.example} />}
         {services && !services.length && !service && page?.at !== 'jobs' && page?.at !== 'settings' && (
-          <div className="empty"><h1>만들고 있는 서비스를 추가하세요</h1><p>서비스마다 필요한 API와 키를 따로 관리합니다.</p><button type="button" onClick={() => setAdding(true)}>서비스 추가</button></div>
+          <div className="empty"><h1>만들고 있는 서비스를 추가하세요</h1><p>GitHub 저장소를 연결하면 무엇을 만드는지 읽고 필요한 API를 추천해 드립니다.</p><button type="button" onClick={() => setAdding(true)}>서비스 추가</button></div>
         )}
       </main>
       {adding && <Dialog title="서비스 추가" onClose={() => setAdding(false)}>
-        <ServiceForm submit="추가" onCancel={() => setAdding(false)} onSubmit={async (v) => { const made = await api.addService(v); await loadServices(); setAdding(false); go({ at: 'service', id: made.id }); }} /></Dialog>}
+        <RepoForm settings={settings} onSettings={setSettings} submit="추가" onCancel={() => setAdding(false)} onSubmit={async (repo) => { const made = await api.addService(repo); await loadServices(); setAdding(false); go({ at: 'service', id: made.id }); }} /></Dialog>}
       {settings && !settings.consented && <FirstRun settings={settings} onAgree={setSettings} />}
     </div>
   );

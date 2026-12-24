@@ -10,6 +10,7 @@ import { findLoginArea } from '../../src/browser/loginPanel.ts';
 import { loadAssets, startConsole, type RunningConsole } from '../../src/server/console.ts';
 import type { Assets } from '../../src/server/index.ts';
 import { startDocsMixed, type DocsMixed } from '../mock-sites/docs-mixed/index.ts';
+import { fakeGithub, SAMPLE_REPO, type FakeGithub } from '../demo/github.ts';
 import { createDemoModel, createDemoSearch } from '../demo/model.ts';
 import { startPortal, type Portal, type PortalOptions } from '../mock-sites/portal-basic/index.ts';
 import { expectNoSecret, MemoryKeyStore } from './harness.ts';
@@ -21,6 +22,7 @@ let viewer: Browser;
 let dir: string;
 let portal: Portal;
 let docs: DocsMixed;
+let github: FakeGithub;
 let app: RunningConsole;
 let keys: MemoryKeyStore;
 let context: BrowserContext;
@@ -51,6 +53,7 @@ afterEach(async () => {
 async function boot(options: { portal?: PortalOptions; model?: ModelClient; ready?: boolean; services?: string[]; settleMs?: number } = {}) {
   portal = await startPortal(options.portal);
   docs = await startDocsMixed();
+  github = fakeGithub({ 'me/walk': SAMPLE_REPO, 'me/private-app': { ...SAMPLE_REPO, private: true, files: { 'README.md': '# 비밀 앱\n\n아직 공개하지 않은 앱입니다.' } } });
   const provider: AiProvider = {
     label: '시험용', keyPage: 'https://example.com', defaultModel: 'm', models: [{ id: 'm', label: '기본 모델' }, { id: 'm2', label: '빠른 모델' }], create: () => options.model ?? createDemoModel(),
     search: () => createDemoSearch(() => [{ title: '모의 단기예보', url: portal.docsUrl, snippet: '날씨 예보. 비용 무료' }, { title: '모의 대기오염정보', url: docs.url('/air'), snippet: '미세먼지. 비용 무료' }]),
@@ -58,7 +61,7 @@ async function boot(options: { portal?: PortalOptions; model?: ModelClient; read
   };
   app = await startConsole({
     dataDir: path.join(dir, 'data'), keyStore: keys, assets, providers: { anthropic: provider }, browser: { headless: true, ...(launch.executablePath ? launch : {}) },
-    run: { testOrigins: [portal.origin, docs.origin], pollMs: 100, settleMs: options.settleMs ?? 100, retryMs: 10 },
+    run: { testOrigins: [portal.origin, docs.origin], pollMs: 100, settleMs: options.settleMs ?? 100, retryMs: 10 }, githubFetch: github.fetch,
   });
   if (options.ready !== false) {
     app.settings.agree();
@@ -122,9 +125,10 @@ it('E2E-01 서비스 추가부터 연결까지 페이지 이동 없이 한 화�
   let loads = 0;
   page.on('load', () => { loads++; });
   await button('서비스 추가').last().click();
-  await page.getByLabel('이름').fill('날씨 앱');
-  await page.getByLabel('무엇을 만들고 있나요?').fill('비 소식을 알려 주는 앱');
+  // 이름과 설명을 적지 않는다. 저장소를 읽어 정한다
+  await page.getByLabel('GitHub 저장소 주소').fill('https://github.com/me/walk');
   await button('추가', true).click();
+  await page.getByRole('heading', { name: '산책 도우미', level: 1 }).waitFor();
   await typeDocs();
   // 요청하기 전에 발급 사이트의 실제 출처를 보여준다
   await page.locator('#site .origin', { hasText: portal.origin }).waitFor();
@@ -133,7 +137,7 @@ it('E2E-01 서비스 추가부터 연결까지 페이지 이동 없이 한 화�
   await loginInPanel();
   const submit = docket('approval').filter({ hasText: '신청하기' });
   await submit.waitFor();
-  expect(await submit.locator('dl').innerText()).toMatch(/활용목적\s+비 소식을 알려 주는 앱/);
+  expect(await submit.locator('dl').innerText()).toMatch(/활용목적\s+비 소식과 미세먼지를 보고 산책하기 좋은 시간을 알려 주는 개인용 웹 앱입니다/);
   expect(await submit.locator('.consents').innerText()).toContain('이용허락범위에 동의합니다');
   expect(await submit.locator('.note').innerText()).toContain('에이전트의 설명');
   // Enter로 실수로 승인하지 않게 초점을 옮기지 않는다
@@ -429,4 +433,37 @@ it('추천받을 AI 키가 없으면 무엇을 해야 하는지 알린다', asyn
   app.settings.agree();
   await button('추천 받기').click();
   await page.locator('[aria-labelledby=recommended] .error', { hasText: '본인의 AI 키가 필요합니다' }).waitFor();
+});
+
+it('비공개 저장소는 GitHub를 연결하면 목록에서 고르고, 같은 저장소를 두 번 연결하지 않으며, 다시 읽을 수 있다', async () => {
+  await boot({ services: [] });
+  await button('서비스 추가').last().click();
+  await page.getByLabel('GitHub 저장소 주소').fill('me/private-app');
+  await button('추가', true).click();
+  await page.getByText('비공개 저장소라면 GitHub를 먼저 연결해 주세요').waitFor();
+  await page.getByText('비공개 저장소인가요?').click();
+  await page.getByLabel('GitHub 토큰').fill('github_pat_fake');
+  await button('GitHub 연결').click();
+  await page.getByLabel('내 저장소').selectOption('me/private-app');
+  await page.getByLabel('또는 저장소 주소').fill('');
+  await button('추가', true).click();
+  await page.getByRole('heading', { name: '비밀 앱', level: 1 }).waitFor();
+  await page.getByText('아직 공개하지 않은 앱입니다.').waitFor();
+  await button('저장소 다시 읽기').click();
+  await until(async () => await button('저장소 다시 읽기').isEnabled(), '다시 읽기');
+  await button('서비스 추가').click();
+  await page.getByLabel('내 저장소').selectOption('me/private-app');
+  await button('추가', true).click();
+  await page.getByText('이미 "비밀 앱" 서비스에 연결한 저장소입니다').waitFor();
+  expect(app.manager.services()).toMatchObject([{ name: '비밀 앱', repo: { fullName: 'me/private-app', private: true } }]);
+  expectNoSecret(bodies.join('\n') + (await page.content()) + fs.readFileSync(path.join(dir, 'data', 'state.json'), 'utf8'), ['github_pat_fake']);
+});
+
+it('저장소 없이 만들었던 서비스에도 저장소를 연결할 수 있고, 이름은 그대로 둔다', async () => {
+  await boot();
+  await button('GitHub 저장소 연결').click();
+  await page.getByLabel('GitHub 저장소 주소').fill('me/walk');
+  await button('연결', true).click();
+  await page.getByText('산책하기 좋은 시간을 알려 주는 개인용 웹 앱입니다').waitFor();
+  expect(app.manager.services()).toMatchObject([{ name: '날씨 앱', repo: { fullName: 'me/walk' } }]);
 });

@@ -37,7 +37,7 @@
 ```text
 src/
   shared/      types.ts, schemas.ts          화면과 서버가 함께 쓰는 타입
-  agent/       loop.ts(신청), discover.ts(찾기), recommend.ts(추천), search.ts, cost.ts, ask.ts(재시도), phases.ts, tools.ts, prompt.ts, policy.ts, model.ts, anthropic.ts, openai.ts, gemini.ts, catalog.ts(내장 API 목록), aiSettings.ts, render.ts, testCall.ts
+  agent/       loop.ts(신청), discover.ts(찾기), recommend.ts(추천), search.ts, cost.ts, ask.ts(재시도), phases.ts, tools.ts, prompt.ts, policy.ts, model.ts, anthropic.ts, openai.ts, gemini.ts, catalog.ts(내장 API 목록), github.ts(저장소 읽기), describe.ts(서비스 내용 정리), aiSettings.ts, render.ts, testCall.ts
   browser/     address.ts, session.ts, snapshot.ts, human.ts, loginPanel.ts, dialogs.ts
   secrets/     redact.ts, vault.ts, keyStore.ts, envFile.ts
   jobs/        manager.ts, candidate.ts
@@ -63,7 +63,7 @@ reference/apikit/   읽기 전용
 ```ts
 type ServiceId = string; type JobId = string; type ConnectionId = string;
 
-interface Service { id: ServiceId; name: string; description: string; plan: 'free'; createdAt: string }
+interface Service { id: ServiceId; name: string; description: string; repo?: { fullName: string; private: boolean; readAt: string }; plan: 'free'; createdAt: string }
 
 // 화면 표시: 미발급 | 진행 중 | 로그인 필요 | 승인 필요 | 정상 | 오류
 type ApiStatus = 'not_issued' | 'in_progress' | 'needs_login' | 'needs_approval' | 'ok' | 'error';
@@ -127,7 +127,10 @@ interface UserGateway {
 
 | 메서드 | 경로 | 하는 일 |
 |---|---|---|
-| GET, POST | `/api/services` | 목록, 등록 |
+| POST | `/api/services/:id/repo` | 저장소 연결 `{ repo }`, 본문이 비면 다시 읽기 |
+| GET | `/api/github/repos` | 연결한 계정의 저장소 목록 |
+| PUT, DELETE | `/api/settings/github` | GitHub 토큰 등록, 지우기 |
+| GET, POST | `/api/services` | 목록, 등록 `{ repo }` |
 | PATCH, DELETE | `/api/services/:id` | 수정, 삭제 |
 | GET | `/api/services/:id/connections` | 연결된 API |
 | GET, POST | `/api/services/:id/recommendations` | 마지막 추천 보기, 새로 추천받기 |

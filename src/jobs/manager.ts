@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { runJob, type Checkpoint, type JobLog, type JobOutcome, type RunJobOptions } from '../agent/loop.ts';
+import { describeRepo } from '../agent/describe.ts';
 import { discover, sameName } from '../agent/discover.ts';
 import type { ModelClient } from '../agent/model.ts';
 import { decide } from '../agent/policy.ts';
+import { parseRepo, type Github } from '../agent/github.ts';
 import { recommend } from '../agent/recommend.ts';
 import type { SearchProvider } from '../agent/search.ts';
 import { callOnce, judge, type TestVerdict } from '../agent/testCall.ts';
@@ -30,6 +32,7 @@ const ready = <T extends object>(value: Lazy<T>): Promise<T> => (typeof value ==
 export interface JobManagerOptions {
   store: Store; keyStore: KeyStore; gateway: UserGateway;
   model: Lazy<ModelClient>; search?: Lazy<SearchProvider>; browser: Lazy<BrowserSession>;
+  github?: Github;
   run?: Partial<Pick<RunJobOptions, 'testOrigins' | 'pollMs' | 'settleMs' | 'retryMs' | 'maxSteps' | 'panel' | 'log'>>;
   onChange?: (job: Job) => void;
   onLog?: (jobId: string, line: JobLog) => void;
@@ -73,6 +76,39 @@ export class JobManager {
     if (change.description !== undefined) service.description = change.description;
     this.#write();
     return structuredClone(service);
+  }
+
+  /** 저장소를 읽어 서비스를 만든다. AI를 쓸 수 없으면 GitHub 소개나 README의 첫 문단을 쓴다. */
+  async addFromRepo(raw: string, useAi: boolean): Promise<Service> {
+    const { repo, summary } = await this.#readRepo(raw, useAi);
+    const service: Service = { id: randomUUID(), ...summary, repo, plan: 'free', createdAt: new Date().toISOString() };
+    this.#state.services.push(service);
+    this.#write();
+    return structuredClone(service);
+  }
+
+  /** 저장소를 (다시) 읽어 설명을 바꾼다. 사용자가 알고 있는 이름은 그대로 둔다. */
+  async readService(id: string, raw: string | undefined, useAi: boolean): Promise<Service> {
+    const from = raw ?? this.#service(id).repo?.fullName;
+    if (!from) throw new UserError('연결한 저장소가 없습니다.', 'no_repo', 409);
+    const { repo, summary } = await this.#readRepo(from, useAi, id);
+    const service = this.#service(id); // 읽는 동안 삭제됐을 수 있다
+    service.repo = repo;
+    if (summary.description) service.description = summary.description;
+    this.#write();
+    return structuredClone(service);
+  }
+
+  async #readRepo(raw: string, useAi: boolean, own?: string) {
+    const { github, run } = this.#o;
+    if (!github) throw new UserError('GitHub를 쓸 수 없습니다.', 'no_github', 409);
+    const content = await github.read(parseRepo(raw));
+    const other = this.#state.services.find((s) => s.id !== own && s.repo?.fullName.toLowerCase() === content.fullName.toLowerCase());
+    if (other) throw new UserError(`이미 "${other.name}" 서비스에 연결한 저장소입니다.`, 'repo_used', 409);
+    const summary = await describeRepo(content, useAi ? await ready(this.#o.model) : null, run?.retryMs).catch((error: unknown) => {
+      throw error instanceof UserError ? error : new UserError('저장소 내용을 정리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.', 'unavailable', 502);
+    });
+    return { summary, repo: { fullName: content.fullName, private: content.private, readAt: new Date().toISOString() } };
   }
 
   /** 서비스에 붙은 키도 보안 저장소에서 함께 지운다. */

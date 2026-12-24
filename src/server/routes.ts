@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { AiSettings } from '../agent/aiSettings.ts';
+import type { Github } from '../agent/github.ts';
 import { candidateFrom } from '../jobs/candidate.ts';
 import type { JobManager } from '../jobs/manager.ts';
 import { UserError } from '../shared/errors.ts';
@@ -11,7 +12,7 @@ import type { ConnectionView } from '../shared/types.ts';
 import type { ConsoleGateway } from './gateway.ts';
 
 export interface RouteDeps {
-  manager: JobManager; gateway: ConsoleGateway; settings: AiSettings;
+  manager: JobManager; gateway: ConsoleGateway; settings: AiSettings; github: Github;
   bringToFront: () => Promise<void>;
   logout: () => Promise<void>;
   testOrigins?: readonly string[] | undefined;
@@ -20,6 +21,8 @@ export interface RouteDeps {
 
 const params = z.object({ id: z.string().min(1).max(100) });
 const serviceBody = z.object({ name: z.string().trim().min(1, '이름을 적어 주세요.').max(60), description: z.string().trim().max(1000).default('') });
+const repoBody = z.object({ repo: z.string().trim().min(1, 'GitHub 저장소 주소를 적어 주세요.').max(300) });
+const tokenBody = z.object({ token: z.string().max(500) });
 const jobBody = z.object({
   request: z.string().trim().min(1, '필요한 API를 적어 주세요.').max(200),
   /** 없으면 에이전트가 찾는다 */
@@ -46,7 +49,7 @@ function envPath(raw: string): string {
   return file;
 }
 
-export function registerRoutes(app: FastifyInstance, { manager, gateway, settings, bringToFront, logout, testOrigins, example }: RouteDeps): void {
+export function registerRoutes(app: FastifyInstance, { manager, gateway, settings, github, bringToFront, logout, testOrigins, example }: RouteDeps): void {
   const idOf = (request: { params: unknown }) => params.parse(request.params).id;
   const job = (id: string) => {
     const found = manager.jobs().find((j) => j.id === id);
@@ -60,7 +63,19 @@ export function registerRoutes(app: FastifyInstance, { manager, gateway, setting
   };
 
   app.get('/api/services', () => manager.services());
-  app.post('/api/services', (request) => manager.addService(serviceBody.parse(request.body)));
+  // 저장소 내용은 데이터 전송 안내에 동의하고 AI 키를 등록했을 때만 AI로 보낸다.
+  const canUseAi = async () => settings.consented && (await settings.status()).registered;
+  app.post('/api/services', async (request) => manager.addFromRepo(repoBody.parse(request.body).repo, await canUseAi()));
+  app.post('/api/services/:id/repo', async (request) => manager.readService(idOf(request), repoBody.partial().parse(request.body).repo, await canUseAi()));
+  app.get('/api/github/repos', () => github.list());
+  app.put('/api/settings/github', async (request) => {
+    await github.connect(tokenBody.parse(request.body).token);
+    return settingsView();
+  });
+  app.delete('/api/settings/github', async () => {
+    await github.disconnect();
+    return settingsView();
+  });
   app.patch('/api/services/:id', (request) => manager.updateService(idOf(request), serviceBody.partial().parse(request.body)));
   app.delete('/api/services/:id', async (request) => {
     await manager.deleteService(idOf(request));
@@ -134,7 +149,7 @@ export function registerRoutes(app: FastifyInstance, { manager, gateway, setting
     return {};
   });
 
-  const settingsView = async () => ({ ai: await settings.status(), consented: settings.consented, ...(example ? { example } : {}) });
+  const settingsView = async () => ({ ai: await settings.status(), consented: settings.consented, github: await github.connected(), ...(example ? { example } : {}) });
   app.get('/api/settings', settingsView);
   app.post('/api/settings/consent', () => {
     settings.agree();

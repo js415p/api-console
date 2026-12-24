@@ -76,7 +76,7 @@ export function ServiceForm({ initial, submit, onSubmit, onCancel }: {
     <form onSubmit={send}>
       <label>이름<input name="name" required maxLength={60} defaultValue={initial?.name} autoFocus /></label>
       <label>무엇을 만들고 있나요?<textarea name="description" maxLength={1000} rows={3} defaultValue={initial?.description} />
-        <small>신청서의 활용 목적에 쓰입니다. 사실대로 적어 주세요.</small></label>
+        <small>저장소를 보고 정리한 내용입니다. 신청서의 활용 목적에 쓰이니 다르면 고쳐 주세요.</small></label>
       <ErrorText>{action.error}</ErrorText>
       <div className="row end"><button type="button" className="plain" onClick={onCancel}>취소</button><button disabled={action.busy}>{submit}</button></div>
     </form>

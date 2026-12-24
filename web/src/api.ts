@@ -1,7 +1,7 @@
-import type { ConnectionView, Job, JobLogLine, Recommendation, Service } from '../../src/shared/types.ts';
+import type { ConnectionView, Job, JobLogLine, Recommendation, RepoChoice, Service } from '../../src/shared/types.ts';
 
-export type { ConnectionView, Job, JobLogLine, Recommendation, Service };
-export interface Settings { ai: { registered: boolean; label: string; model: string; source: 'user' | 'env' | null; providers: { label: string; keyPage: string }[]; models: { id: string; label: string }[]; notice?: string }; consented: boolean; example?: { request: string } }
+export type { ConnectionView, Job, JobLogLine, Recommendation, RepoChoice, Service };
+export interface Settings { ai: { registered: boolean; label: string; model: string; source: 'user' | 'env' | null; providers: { label: string; keyPage: string }[]; models: { id: string; label: string }[]; notice?: string }; consented: boolean; github: boolean; example?: { request: string } }
 
 export class ApiError extends Error {
   readonly code: string;
@@ -28,7 +28,11 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 
 export const api = {
   services: () => call<Service[]>('GET', '/api/services'),
-  addService: (body: { name: string; description: string }) => call<Service>('POST', '/api/services', body),
+  addService: (repo: string) => call<Service>('POST', '/api/services', { repo }),
+  readRepo: (id: string, repo?: string) => call<Service>('POST', `/api/services/${id}/repo`, repo ? { repo } : {}),
+  repos: () => call<RepoChoice[]>('GET', '/api/github/repos'),
+  connectGithub: (token: string) => call<Settings>('PUT', '/api/settings/github', { token }),
+  disconnectGithub: () => call<Settings>('DELETE', '/api/settings/github'),
   editService: (id: string, body: { name: string; description: string }) => call<Service>('PATCH', `/api/services/${id}`, body),
   deleteService: (id: string) => call('DELETE', `/api/services/${id}`),
   connections: (id: string) => call<ConnectionView[]>('GET', `/api/services/${id}/connections`),

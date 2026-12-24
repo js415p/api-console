@@ -210,7 +210,7 @@ LIVE-05도 M4의 5개에 포함하며, 중복 신청 없이 기존 키를 저장
 
 | 요구사항 | 테스트 |
 |---|---|
-| SVC-1~2 | E2E-01, E2E-03 |
+| SVC-1~2, SVC-4 | E2E-01, E2E-03, `test/unit/github.test.ts` |
 | REC-1~5 | EVAL-06~09, SAFE-16, E2E-02 |
 | AGT-1 | EVAL-06, LIVE-03 |
 | AGT-2 | FLOW-01, EVAL-05 |

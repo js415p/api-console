@@ -7,6 +7,7 @@ import { openInBrowser } from '../../src/server/open.ts';
 import { MemoryKeyStore } from '../flow/harness.ts';
 import { startPortal } from '../mock-sites/portal-basic/index.ts';
 import { startDocsMixed } from '../mock-sites/docs-mixed/index.ts';
+import { fakeGithub, SAMPLE_REPO } from './github.ts';
 import { createDemoModel, createDemoSearch } from './model.ts';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'api-console-demo-'));
@@ -19,7 +20,7 @@ const results = [
 const app = await startConsole({
   dataDir, keyStore: new MemoryKeyStore(), env: { AGENT_ANTHROPIC_API_KEY: 'demo' }, assets: loadAssets(path.join(import.meta.dirname, '../../dist/web')),
   providers: { anthropic: { label: '체험용 규칙 (AI 아님)', keyPage: 'https://example.com', defaultModel: '체험 모드', models: [], create: createDemoModel, search: () => createDemoSearch(() => results), verify: () => Promise.resolve() } },
-  run: { testOrigins: [portal.origin, docs.origin] }, example: { request: '날씨 예보가 필요해' },
+  run: { testOrigins: [portal.origin, docs.origin] }, githubFetch: fakeGithub({ 'demo/walk-helper': SAMPLE_REPO }).fetch, example: { request: '날씨 예보가 필요해' },
 });
 app.settings.agree();
 app.manager.addService({ name: '날씨 알림 앱', description: '매일 아침 비 소식을 알려 주는 개인 앱' });
@@ -33,6 +34,8 @@ console.log(`
 2. 찾은 후보에서 이 API로 진행을 누릅니다.
 3. 로그인 그림에서 로그인을 누릅니다. 가짜 계정이 채워져 있습니다.
 4. 신청 내용을 확인하고 제출합니다. 끝입니다.
+
+서비스 추가도 해볼 수 있습니다. 저장소에 demo/walk-helper 를 넣어 보세요.
 
 끄려면 Ctrl+C를 누르세요. 체험하며 만든 내용은 모두 지워집니다.`);
 openInBrowser(app.entryUrl);
