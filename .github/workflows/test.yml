@@ -1,0 +1,63 @@
+name: 테스트
+
+# 모의 사이트와 정해진 모델 응답만 쓴다. AI 키와 실제 발급 사이트는 쓰지 않으며, 비밀 값을 등록하지 않는다.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: 기본 검사와 실행 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: 콘솔 켜기, 접속 보호, 보안 저장소
+        run: npm run smoke
+
+  flow:
+    name: 흐름 테스트 ${{ matrix.shard }}/2 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        shard: [1, 2]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # 러너에 설치된 Chrome을 쓴다
+      - run: npm run test:flow -- --shard=${{ matrix.shard }}/2

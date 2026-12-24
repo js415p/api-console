@@ -17,6 +17,7 @@
     "eval": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/eval/run.ts",
     "demo": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/demo/run.ts",
     "panel": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/panel/run.ts",
+    "smoke": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/smoke/run.ts",
     "build": "vite build web --logLevel warn",
     "dev:demo": "npm run -s build && node --experimental-strip-types --disable-warning=ExperimentalWarning test/demo/console.ts"
   },
