@@ -1,0 +1,15 @@
+:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+h1 { font-size: 1.25rem; }
+[hidden] { display: none !important; }
+button { font: inherit; padding: .4rem .8rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+#warning { border-left: 4px solid #d97706; padding-left: .75rem; }
+#stage { position: relative; display: inline-block; max-width: 100%; border: 1px solid #8888; line-height: 0; }
+#stage:focus-within { outline: 3px solid #2563eb; }
+#stage.larger { width: 100%; }
+#screen { max-width: 100%; }
+#stage.larger #screen { width: 100%; }
+/* 한글 입력기를 쓰려면 실제 입력란이 있어야 한다. 글자가 보이지 않게 그림 뒤에 겹쳐 둔다. */
+#keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+.hint { font-size: .875rem; }

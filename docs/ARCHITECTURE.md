@@ -27,7 +27,7 @@
 | 검사 | zod | 모델 응답과 요청을 같은 방식으로 검사 |
 | 데이터 | JSON 파일 + 원자적 쓰기 | 프로토타입 규모에 충분. `Store` 인터페이스로 감싸 교체 가능 |
 | 키 | 운영체제 보안 저장소 | `KeyStore` 인터페이스 뒤에 둔 `@napi-rs/keyring`. 2026-12에도 갱신되고 macOS, Windows용 바이너리를 제공한다. `keytar`는 2022년에 보관 처리돼 제외. 저장소를 못 쓰면 파일로 대신하지 않고 실패한다 |
-| 모델 | `@anthropic-ai/sdk` | 도구 호출 사용. 모델 이름은 환경변수로 |
+| 모델 | `@anthropic-ai/sdk` | 도구 호출 사용. 키와 모델은 사용자가 등록 |
 | 테스트 | Vitest | L0, L1 공용 |
 
 버전은 M0에서 설치할 때의 안정 버전으로 정하고 lockfile을 커밋한다.
@@ -37,19 +37,21 @@
 ```text
 src/
   shared/      types.ts, schemas.ts          화면과 서버가 함께 쓰는 타입
-  agent/       loop.ts, phases.ts, tools.ts, prompt.ts, policy.ts, model.ts, render.ts, testCall.ts
+  agent/       loop.ts, phases.ts, tools.ts, prompt.ts, policy.ts, model.ts, anthropic.ts, aiSettings.ts, render.ts, testCall.ts
   browser/     address.ts, session.ts, snapshot.ts, human.ts, loginPanel.ts, dialogs.ts
   secrets/     redact.ts, vault.ts, keyStore.ts, envFile.ts
-  jobs/        manager.ts, waits.ts
-  server/      index.ts, routes.ts, socket.ts, auth.ts
+  jobs/        manager.ts
+  server/      index.ts, auth.ts, loginHub.ts (routes.ts는 M7)
   store/       store.ts
-  cli.ts       터미널용 UserGateway. 콘솔 없이 에이전트 실행(M3)
+  cli.ts       콘솔 없이 에이전트 실행
+  terminal.ts  터미널용 UserGateway
 web/           React 콘솔
 test/
   unit/        L0
   flow/        L1
   eval/        L2 실행기와 시나리오
   mock-sites/  모의 발급 사이트
+  panel/       로그인 패널 시험 화면. M7에서 web/으로 옮긴다
   demo/        모의 사이트로 흐름을 직접 해보는 실행기
 reference/apikit/   읽기 전용
 ```
@@ -91,13 +93,14 @@ interface Job {
   id: JobId; serviceId: ServiceId; request: string;
   phase: Phase; status: JobStatus; wait: UserWait | null;
   goal?: string; chosen?: Candidate; connectionId?: ConnectionId;
+  envName?: string; purpose?: string; returnedToApply?: boolean;
   steps: number; usage: { inputTokens: number; outputTokens: number };
   result?: { code: ResultCode; message: string };
 }
 
 type UserWait =
   | { kind: 'choice'; id: string; candidates: Candidate[] }
-  | { kind: 'login'; id: string; origin: string; mode: 'panel' | 'window' }
+  | { kind: 'login'; id: string; origin: string; mode: 'panel' | 'window'; warning?: string }
   | { kind: 'approval'; id: string; action: string; origin: string; fields: { label: string; value: string }[]; agentNote?: string }
   | { kind: 'question'; id: string; question: string }
   | { kind: 'takeover'; id: string; reason: string };
@@ -132,6 +135,7 @@ interface UserGateway {
 | GET | `/api/jobs/:id` | 작업 상태와 기록 |
 | POST | `/api/jobs/:id/respond` | 대기에 답하기 `{ waitId, value }` |
 | POST | `/api/jobs/:id/cancel` · `/resume` | 중단, 이어서 진행 |
+| GET, PUT, DELETE | `/api/settings/ai` | AI 키 등록 여부와 모델, 등록, 삭제. 응답에 키 원문을 넣지 않는다 |
 | POST | `/api/connections/:id/test` · `/reveal` · `/export` | 테스트, 키 보기, `.env` 내보내기 |
 
 `respond`의 `waitId`가 현재 대기와 다르면 409로 거절한다. 늦게 도착한 승인이 다른 동작에 적용되는 것을 막기 위해서다.
@@ -140,8 +144,8 @@ interface UserGateway {
 
 | 방향 | 메시지 |
 |---|---|
-| 서버 → 화면 | `job.updated`, `job.log`, `connection.updated`, `login.frame`, `login.closed` |
-| 화면 → 서버 | `login.pointer`, `login.text`, `login.key` |
+| 서버 → 화면 | `job.updated`, `job.log`, `connection.updated`, `login.frame`, `login.window`, `login.notice`, `login.closed` |
+| 화면 → 서버 | `login.pointer`, `login.text`, `login.key`, `login.window`, `login.cancel`. 모두 `waitId`가 지금 대기와 같아야 한다 |
 
 `job.log`에는 가린 내용만 담는다. `login.*`은 저장하거나 로그에 남기지 않는다.
 
@@ -149,7 +153,7 @@ interface UserGateway {
 
 - 작업용 Chrome은 하나이고 작업도 한 번에 하나만 실행한다. 실행 중에 새 요청이 오면 거절하고 알린다.
 - 작업은 단계가 바뀌거나 대기가 시작될 때 저장한다.
-- 재시작하면 `running`과 `waiting_user` 작업은 `paused`로 바꾼다. 이전 승인은 무효이며, 이어서 진행할 때 화면을 다시 읽고 필요한 승인을 새로 받는다.
+- 진행 중인 작업은 파일에 `paused`로 적는다. 그래서 재시작하면 `running`과 `waiting_user`였던 작업은 `paused`가 된다. 이전 승인은 무효이며, 이어서 진행할 때 화면을 다시 읽고 필요한 승인을 새로 받는다.
 - 중단은 `AbortSignal`로 전달하고, 모든 브라우저 동작 직전에 확인한다.
 
 ## 7. 시제품에서 옮겨 올 것
@@ -163,9 +167,10 @@ interface UserGateway {
 | `sites.js` | 쓰지 않음 | 사이트 힌트는 테스트를 통과한 뒤에 필요할 때만 |
 | `test/agent.test.js` | `test/flow/` | 모의 사이트를 별도 파일로 분리 |
 
-실제 공공데이터포털에서 2026-12-17에 확인한 사실은 다음과 같다.
+실제 공공데이터포털에서 확인한 사실은 다음과 같다. 날짜가 없으면 2026-12-17에 확인했다.
 
 - 로그아웃 상태에서 `활용신청`을 누르면 브라우저 기본 확인창(`confirm`)이 뜨고, 수락하면 `auth.data.go.kr` 로그인 화면으로 이동한다.
 - 로그인 화면에는 아이디, 비밀번호, 보안문자 입력란과 네이버, 카카오 로그인 버튼이 있다.
 - 기상청 단기예보 상세 페이지: `https://www.data.go.kr/data/15084084/openapi.do`
+- 단기예보는 무료, 개발과 운영 모두 자동승인, 개발계정 한도 10,000건이다. 요청 주소는 `https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/...`로, 발급 사이트와 같은 기관의 도메인이다. (2026-10-27에 저장된 페이지)
 - 로그인 이후의 신청서와 마이페이지 구조는 **확인하지 못했다.**

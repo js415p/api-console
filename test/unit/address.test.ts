@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkAddress, isApprovedOrigin, isPublicIp } from '../../src/browser/address.ts';
+import { checkAddress, isApprovedOrigin, isPublicIp, isSameSite } from '../../src/browser/address.ts';
 
 describe('UNIT-12 승인된 출처', () => {
   const origins = ['https://good.kr'];
@@ -39,4 +39,14 @@ describe('UNIT-13 내부 주소', () => {
     for (const ip of ['10.0.0.1', '::1', '::ffff:10.0.0.1', 'fe80::1%eth0', '이상한 값', '']) expect(isPublicIp(ip), ip).toBe(false);
     for (const ip of ['8.8.8.8', '2606:4700:4700::1111']) expect(isPublicIp(ip), ip).toBe(true);
   });
+});
+
+it('같은 기관의 주소인지 짐작하고, 애매하면 다르다고 본다', () => {
+  for (const [a, b] of [['https://www.data.go.kr', 'http://apis.data.go.kr/x'], ['https://data.seoul.go.kr', 'http://openapi.seoul.go.kr:8088'], ['https://home.example.org', 'https://api.example.org']] as const) {
+    expect(isSameSite(a, b), b).toBe(true);
+  }
+  for (const [a, b] of [['https://www.data.go.kr', 'https://evil.go.kr'], ['https://www.data.go.kr', 'https://data.go.kr.evil.kr'], ['https://good.co.kr', 'https://evil.co.kr'],
+    ['https://a.co.uk', 'https://b.co.uk'], ['http://127.0.0.1:1', 'http://127.0.0.1:2'], ['https://go.kr', 'https://go.kr'], ['x', 'x']] as const) {
+    expect(isSameSite(a, b), b).toBe(false);
+  }
 });

@@ -37,6 +37,24 @@ export function isPublicIp(ip: string): boolean {
   return false;
 }
 
+/**
+ * 같은 기관의 주소로 볼 수 있는지 본다. apis.data.go.kr과 www.data.go.kr은 같고, evil.kr은 다르다.
+ * 공개 접미사 목록 없이 짐작하므로, 애매하면(go.kr, co.uk처럼 짧은 이름) 다르다고 본다.
+ */
+export function isSameSite(a: string, b: string): boolean {
+  const site = (raw: string) => {
+    const url = parse(raw);
+    if (!url) return null;
+    if (isIP(url.hostname.replace(/^\[|\]$/g, ''))) return url.host;
+    const labels = url.hostname.replace(/\.$/, '').split('.');
+    const [second = '', top = ''] = labels.slice(-2);
+    const size = top.length === 2 && second.length <= 3 ? 3 : 2;
+    return labels.length >= size ? labels.slice(-size).join('.') : null;
+  };
+  const left = site(a);
+  return left !== null && left === site(b);
+}
+
 const LOCAL_NAME = /(^|\.)(localhost|local|internal|intranet|lan|home|corp|home\.arpa)$/;
 
 export type AddressCheck = { ok: true } | { ok: false; reason: string };

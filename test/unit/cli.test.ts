@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import { expect, it } from 'vitest';
-import { createTerminalGateway } from '../../src/cli.ts';
+import { createTerminalGateway } from '../../src/terminal.ts';
 
 const open = () => {
   const [input, output] = [new PassThrough(), new PassThrough()];
@@ -34,4 +34,22 @@ it('로그인 완료가 감지되면 입력 대기를 정리하고, 다음 입�
   input.write('y\n');
   expect(await next).toBe(true);
   gateway.close();
+});
+
+it('키 입력은 화면에 보이지 않고, 그다음 입력은 다시 보인다', async () => {
+  const [input, output] = [new PassThrough(), new PassThrough()];
+  Object.assign(output, { isTTY: true, columns: 80 });
+  let text = '';
+  output.on('data', (d: Buffer) => { text += d.toString(); });
+  const gateway = createTerminalGateway(input, output);
+  const secret = gateway.secret('키를 넣어 주세요');
+  input.write('fake-secret\r');
+  expect(await secret).toBe('fake-secret');
+  const next = gateway.ask('소속은?');
+  input.write('visible\r');
+  expect(await next).toBe('visible');
+  gateway.close();
+  expect(text).toContain('키를 넣어 주세요');
+  expect(text).toContain('visible');
+  expect(text).not.toMatch(/fake|secret/);
 });

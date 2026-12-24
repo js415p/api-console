@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>로그인 패널 시험</title>
+<link rel="stylesheet" href="/app.css">
+<main>
+  <h1>로그인 패널 시험</h1>
+  <p id="guide" role="status">로그인 화면을 기다리는 중입니다.</p>
+  <p id="warning" role="alert" hidden></p>
+  <section id="panel" hidden>
+    <p>지금 로그인하는 곳: <strong id="origin"></strong></p>
+    <p class="actions">
+      <button id="window" type="button">Chrome 창에서 열기</button>
+      <button id="signup" type="button">계정이 없어요</button>
+      <button id="larger" type="button" aria-pressed="false">확대</button>
+      <button id="cancel" type="button">중단</button>
+    </p>
+    <div id="stage">
+      <img id="screen" alt="실제 로그인 화면. 화면 낭독기를 쓰신다면 Chrome 창에서 열기를 눌러 주세요." data-ready="false" draggable="false">
+      <input id="keys" type="text" aria-label="로그인 화면에 입력" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true">
+    </div>
+    <p class="hint">그림 속 입력란을 누른 뒤 입력하세요. 입력한 내용은 저장하지 않고 이 컴퓨터의 작업용 Chrome에만 전달합니다.</p>
+  </section>
+  <p id="notice" role="status"></p>
+</main>
+<script type="module" src="/app.js"></script>
+</html>

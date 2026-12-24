@@ -34,7 +34,11 @@ function collect(): FrameApi {
     if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
       const own = ['submit', 'button', 'reset'].includes(el.type) ? clean(el.value) : '';
       const tied = clean([...(el.labels ?? [])].map((l) => l.innerText).join(' '));
-      return own || tied || aria || by || clean(el.title) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('alt'));
+      const named = own || tied || aria || by || clean(el.title) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('alt'));
+      // 표로 만든 신청서는 같은 줄의 제목 칸이 이름이다. 체크박스는 추측한 이름으로 승인을 건너뛰지 않게 이름 없음으로 둔다.
+      if (named || ['checkbox', 'radio', 'submit', 'button', 'reset', 'image'].includes(el.type)) return named;
+      const cell = el.closest('td,dd');
+      return clean((cell?.closest('tr')?.querySelector('th') ?? cell?.previousElementSibling as HTMLElement | null)?.innerText);
     }
     const alt = clean([...el.querySelectorAll('img[alt]')].map((i) => i.getAttribute('alt')).join(' '));
     const text = clean(el.innerText) || alt;

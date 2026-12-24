@@ -20,6 +20,7 @@ export default defineConfig(
     extends: [tseslint.configs.recommendedTypeChecked],
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
   },
+  { files: ['test/panel/*.js'], languageOptions: { globals: { document: 'readonly', location: 'readonly', WebSocket: 'readonly' } } },
   { files: ['scripts/**/*.mjs'], languageOptions: { globals: { console: 'readonly', process: 'readonly' } } },
   forbid('shared', ['agent', 'browser', 'secrets', 'jobs', 'server', 'store']),
   forbid('browser', ['agent', 'secrets', 'jobs', 'server', 'store']),

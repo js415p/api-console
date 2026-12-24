@@ -5,7 +5,7 @@ import path from 'node:path';
 import { runJob } from '../../src/agent/loop.ts';
 import type { ModelClient } from '../../src/agent/model.ts';
 import { BrowserSession } from '../../src/browser/session.ts';
-import { createTerminalGateway } from '../../src/cli.ts';
+import { createTerminalGateway } from '../../src/terminal.ts';
 import { OsKeyStore } from '../../src/secrets/keyStore.ts';
 import { startCaptchaPortal } from '../mock-sites/portal-captcha/index.ts';
 
@@ -27,13 +27,12 @@ const moves: Move[] = [
   () => ['finish', { code: 'connected', message: '키를 받아 테스트까지 마쳤습니다.' }],
 ];
 const model: ModelClient = {
-  next({ messages }) {
-    const page = (messages.at(-1)?.content ?? []).map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+  next({ prompt }) {
     // 거절 등으로 순서가 어긋나면 더 진행하지 않는다.
     const move = moves.shift();
-    let [name, input] = move ? move(page) : ['finish', {}];
+    let [name, input] = move ? move(prompt) : ['finish', {}];
     if (!move || input.ref === 0) [name, input] = ['finish', { code: 'user_rejected', message: '정해진 순서대로 진행할 수 없어 끝냈습니다.' }];
-    return Promise.resolve({ content: [{ type: 'tool_use', id: String(moves.length), name, input }], usage: { inputTokens: 0, outputTokens: 0 } });
+    return Promise.resolve({ toolCalls: [{ name, input }], text: '', usage: { inputTokens: 0, outputTokens: 0 } });
   },
 };
 

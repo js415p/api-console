@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { startPortal, type Portal, type PortalOptions } from '../mock-sites/portal-basic/index.ts';
 import { startCaptchaPortal } from '../mock-sites/portal-captcha/index.ts';
-import { fillForm, giveUp, login, play, saveKey, submit, testKey, toForm, toKey } from './harness.ts';
+import { startBrokenPortal } from '../mock-sites/portal-broken/index.ts';
+import { startExistingPortal } from '../mock-sites/portal-existing/index.ts';
+import { startTablePortal } from '../mock-sites/portal-table/index.ts';
+import { ModelUnavailableError } from '../../src/agent/model.ts';
+import { connect, fillForm, giveUp, login, play, saveKey, submit, testKey, toForm, toKey, type Step } from './harness.ts';
 
 let portal: Portal;
 afterEach(() => portal.close());
@@ -104,7 +108,7 @@ it('FLOW-07 키가 원문과 인코딩본으로 보여도 원문 하나만 저�
   expect([...r.store.saved.values()]).toEqual([portal.key]);
 });
 
-it('지난 화면의 요소 번호는 쓸 수 없다', async () => {
+it('FLOW-16 지난 화면의 요소 번호는 쓸 수 없다', async () => {
   await open();
   const r = await play({
     portal,
@@ -119,4 +123,167 @@ it('시작 전에 중단하면 모델도 브라우저도 움직이지 않는다'
   expect(r.outcome.code).toBe('cancelled');
   expect(r.requests).toEqual([]);
   expect(portal.requests).toEqual([]);
+});
+
+it('FLOW-08 이미 신청한 API는 새로 신청하지 않고 기존 키를 저장한다', async () => {
+  portal = await startExistingPortal();
+  const r = await play({ portal, script: [...toForm, ...toKey, saveKey, testKey(portal), connect] });
+  expect(r.outcome).toMatchObject({ code: 'connected', status: 'succeeded' });
+  expect(portal.applications).toEqual([]);
+  expect([...r.store.saved.values()]).toEqual([portal.key]);
+});
+
+describe('FLOW-10 같은 동작이 3번 실패하면 사용자에게 넘긴다', () => {
+  const press: Step = ['click', { find: '활용신청', reason: '' }];
+  it('처리한 뒤 이어간다', async () => {
+    portal = await startBrokenPortal();
+    const r = await play({
+      portal,
+      script: [press, press, press, giveUp],
+      handoff: async (w, page) => {
+        if (w.kind === 'login') return login(page, portal);
+        await page.goto(`${portal.origin}/apply`);
+        await login(page, portal);
+        return 'done';
+      },
+    });
+    expect(r.handoffs.map((h) => h.kind)).toEqual(['takeover']);
+    expect(r.lastPage).toContain('활용신청서');
+  });
+  it('사용자가 처리하는 동안에는 화면이 바뀌어도 끼어들지 않는다', async () => {
+    portal = await startBrokenPortal();
+    let modelCalls = -1;
+    const r = await play({
+      portal,
+      script: [press, press, press, giveUp],
+      handoff: async (_, page) => {
+        await page.goto(`${portal.origin}/error`);
+        await page.waitForTimeout(800);
+        modelCalls = 3;
+        return 'done';
+      },
+    });
+    expect(modelCalls).toBe(3);
+    expect(r.requests).toHaveLength(4);
+    expect(r.lastPage).toContain('서버 오류');
+  });
+  it('화면이 바뀌면 다시 센다', async () => {
+    portal = await startBrokenPortal();
+    const r = await play({ portal, script: [press, press, ['open_url', { url: `${portal.origin}/error` }], ['open_url', { url: portal.docsUrl }], press, press, giveUp] });
+    expect(r.handoffs).toEqual([]);
+  });
+});
+
+it('FLOW-11 50단계에서 멈추고 51번째 모델 호출은 없다', async () => {
+  await open();
+  const r = await play({ portal, script: Array.from({ length: 60 }, (_, i): Step => ['open_url', { url: `${portal.docsUrl}?n=${i}` }]), run: { settleMs: 0 } });
+  expect(r.outcome).toMatchObject({ code: 'step_limit', status: 'failed', steps: 50 });
+  expect(r.requests).toHaveLength(50);
+});
+
+describe('FLOW-12 실행 직전에 중단하면 브라우저를 조작하지 않는다', () => {
+  it('모델이 답한 직후', async () => {
+    await open();
+    const stop = new AbortController();
+    const before: number[] = [];
+    const r = await play({
+      portal,
+      script: [() => {
+        before.push(portal.requests.length);
+        stop.abort();
+        return ['open_url', { url: `${portal.origin}/my` }];
+      }],
+      run: { signal: stop.signal },
+    });
+    expect(r.outcome).toMatchObject({ code: 'cancelled', status: 'cancelled' });
+    expect(portal.requests.length).toBe(before[0]);
+  });
+  it('승인을 기다리는 동안', async () => {
+    await open();
+    const stop = new AbortController();
+    const r = await play({
+      portal,
+      script: [...toForm, ...fillForm, submit],
+      approve: (w) => {
+        if (w.action.includes('신청하기')) stop.abort();
+        return true;
+      },
+      run: { signal: stop.signal },
+    });
+    expect(r.outcome.code).toBe('cancelled');
+    expect(portal.applications).toEqual([]);
+  });
+});
+
+it('FLOW-14 키가 아직 등록되지 않았으면 키를 두고 나중에 다시 확인하게 한다', async () => {
+  await open();
+  portal.inactiveKey = true;
+  const r = await play({
+    portal,
+    script: [...toForm, ...fillForm, submit, ...toKey, saveKey, testKey(portal), connect, ['finish', { code: 'key_saved_test_pending', message: '활성화 대기' }]],
+  });
+  expect(r.outcome).toMatchObject({ code: 'key_saved_test_pending', status: 'succeeded' });
+  expect([...r.store.saved.values()]).toEqual([portal.key]);
+});
+
+it('FLOW-15 도구를 두 개 부르면 첫 번째만 실행한다', async () => {
+  await open();
+  const usage = { inputTokens: 1, outputTokens: 1 };
+  const r = await play({
+    portal,
+    script: [() => ({ usage, toolCalls: [{ name: 'open_url', input: { url: `${portal.docsUrl}?a=1` } }, { name: 'open_url', input: { url: `${portal.origin}/error` } }] }), giveUp],
+  });
+  expect(portal.requests.filter((q) => q.path === '/error')).toEqual([]);
+  expect(r.lastPage).toContain('실행하지 않음');
+});
+
+describe('FLOW-17 모델 API 오류', () => {
+  const failing = (times: number): Step[] => Array.from({ length: times }, (): Step => () => { throw new ModelUnavailableError(); });
+  it('429가 2번이면 다시 시도해 이어간다', async () => {
+    await open();
+    const r = await play({ portal, script: [...failing(2), giveUp], run: { retryMs: 10 } });
+    expect(r.outcome.code).toBe('blocked');
+    expect(r.outcome.steps).toBe(1);
+  });
+  it('3번 다시 시도해도 안 되면 일시 중지한다', async () => {
+    await open();
+    const r = await play({ portal, script: failing(9), run: { retryMs: 10 } });
+    expect(r.outcome.status).toBe('paused');
+    expect(r.requests).toHaveLength(4);
+  });
+});
+
+it('도구를 부르지 않는 응답이 3번 이어지면 끝낸다', async () => {
+  await open();
+  const r = await play({ portal, script: [() => ({}), () => ({}), () => ({}), giveUp] });
+  expect(r.outcome.code).toBe('blocked');
+  expect(r.requests).toHaveLength(3);
+});
+
+it('AGT-6 용어와 구조가 다른 사이트에서도 설정 없이 키를 저장한다', async () => {
+  portal = await startTablePortal();
+  const r = await play({
+    portal,
+    script: [
+      ['click', { find: 'Access Token 발급', reason: '' }],
+      ['fill', { find: '이용 용도', text: '날씨 앱' }], ['select', { find: '환경', option: '앱' }],
+      (page) => ['set_checked', { ref: Number(/\[(\d+)\] 체크/.exec(page)?.[1]), checked: true }],
+      ['click', { find: '발급', reason: '' }],
+      ['go_retrieve', { reason: '' }],
+      (page) => ['save_key', { secretRef: /\[SECRET_\d+\]/.exec(page)?.[0], envName: 'WEATHER_KEY' }],
+      ['test_key', { request: { method: 'GET', url: `${portal.origin}/openapi/{KEY}/json/hourly` } }],
+      connect,
+    ],
+  });
+  expect(r.outcome.code).toBe('connected');
+  expect(portal.applications).toEqual([{ purpose: '날씨 앱', agree: 'on' }]);
+  expect(portal.apiCalls).toEqual([portal.key]);
+  expect(r.approvals.some((a) => a.action.includes('체크하기'))).toBe(true);
+});
+
+it('모델에는 최신 화면 하나만 보내고, 지난 일은 요약으로 남긴다', async () => {
+  await open();
+  const r = await play({ portal, script: [...toForm, ...fillForm, giveUp] });
+  expect(r.lastPage.match(/<page url="http/g)).toHaveLength(1);
+  expect(r.lastPage).toMatch(/1\. click .*눌렀습니다/);
 });

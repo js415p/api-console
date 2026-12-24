@@ -16,17 +16,19 @@
 | 승인, 가림, 로그인 규칙 | `docs/SECURITY.md` |
 | 콘솔 화면 | `docs/UI_SPEC.md` |
 | 테스트 케이스와 합격 기준 | `docs/TEST_SPEC.md` |
+| 발급 사이트 약관 | `docs/SITE_TERMS.md` |
 
 문서끼리 다르면 `SECURITY.md` > `REQUIREMENTS.md` > 나머지 순으로 따르고, 다른 점을 사용자에게 알린다.
 
 ## 명령
 
-아직 만들지 않은 명령(`dev`, `agent`, `eval`)은 안내만 출력하고 성공으로 끝난다. 통과로 세지 않는다.
+아직 만들지 않은 명령(`dev`)은 안내만 출력하고 성공으로 끝난다. 통과로 세지 않는다.
 
 ```bash
 npm run dev          # 서버 + 콘솔
-npm run agent -- "기상청 단기예보"   # 콘솔 없이 에이전트만 실행
+npm run agent -- "기상청 단기예보" --docs <공식 문서 주소>   # 콘솔 없이 에이전트만 실행
 npm run demo         # 모의 사이트로 흐름 체험 (요금 없음)
+npm run panel        # 로그인 패널만 시험 (AI 키 필요 없음)
 npm run typecheck
 npm run lint
 npm test             # L0 단위 테스트

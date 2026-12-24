@@ -87,7 +87,7 @@ export const candidateSchema = z.object({
 
 export const userWaitSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('choice'), id, candidates: z.array(candidateSchema).min(1).max(3) }),
-  z.object({ kind: z.literal('login'), id, origin: originSchema, mode: z.enum(['panel', 'window']) }),
+  z.object({ kind: z.literal('login'), id, origin: originSchema, mode: z.enum(['panel', 'window']), warning: z.string().optional() }),
   z.object({
     kind: z.literal('approval'),
     id,
@@ -114,6 +114,9 @@ export const jobSchema = z
     chosen: candidateSchema.optional(),
     connectionId: id.optional(),
     steps: count,
+    envName: envNameSchema.optional(),
+    purpose: z.string().optional(),
+    returnedToApply: z.boolean().optional(),   // go_apply는 작업당 한 번만 쓸 수 있다
     usage: z.object({ inputTokens: count, outputTokens: count }),
     result: z.object({ code: resultCodeSchema, message: z.string() }).optional(),
   })
@@ -121,3 +124,16 @@ export const jobSchema = z
     path: ['wait'],
     message: 'waiting_user일 때만 wait가 있어야 합니다.',
   });
+
+export const panelKeySchema = z.enum([
+  'Backspace', 'Delete', 'Tab', 'ShiftTab', 'Enter', 'Home', 'End', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'SelectAll',
+]);
+
+/** 화면 → 서버. 내용을 기록하지 않는다. */
+export const panelInputSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('login.pointer'), waitId: id, frameId: count, x: z.number().min(0).max(1), y: z.number().min(0).max(1) }),
+  z.object({ type: z.literal('login.text'), waitId: id, text: z.string().min(1).max(500) }),
+  z.object({ type: z.literal('login.key'), waitId: id, key: panelKeySchema }),
+  z.object({ type: z.literal('login.window'), waitId: id }),   // Chrome 창에서 하기
+  z.object({ type: z.literal('login.cancel'), waitId: id }),   // 작업 중단
+]);

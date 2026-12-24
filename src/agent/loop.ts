@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { isApprovedOrigin } from '../browser/address.ts';
+import { findLoginArea } from '../browser/loginPanel.ts';
 import { BrowserClosedError, originOf, type BrowserSession, type Inspection, type PageView, type ViewElement } from '../browser/session.ts';
 import type { KeyStore } from '../secrets/keyStore.ts';
 import { SecretVault } from '../secrets/vault.ts';
-import type { Candidate, Phase, ResultCode, UserGateway, UserWait } from '../shared/types.ts';
-import { modelReplySchema, type Message, type ModelClient, type ToolUse, type UserBlock } from './model.ts';
+import type { Candidate, JobStatus, Phase, ResultCode, UserGateway, UserWait } from '../shared/types.ts';
+import { ModelSetupError, ModelUnavailableError, modelReplySchema, type ModelClient, type ModelImage, type ModelReply, type ModelRequest, type ToolUse } from './model.ts';
 import { decide, decideDialog, isSecretField, type Decision, type ToolCall } from './policy.ts';
-import { systemPrompt } from './prompt.ts';
+import { systemPrompt, userPrompt } from './prompt.ts';
 import { fromWeb, renderPage } from './render.ts';
 import { callOnce, judge, type TestVerdict } from './testCall.ts';
 import { isBuilt, TOOL_INPUTS, toolSpecs, type ToolInput } from './tools.ts';
@@ -14,6 +15,14 @@ import { isBuilt, TOOL_INPUTS, toolSpecs, type ToolInput } from './tools.ts';
 export interface JobLog {
   at: string; step: number; phase: Phase; event: string;
   target?: string; verdict?: string; result?: string; tokens?: number;
+}
+
+/** 작업을 이어서 할 때 필요한 것. 화면, 승인, 키 원문은 들어 있지 않다. */
+export interface Checkpoint {
+  phase: Phase; steps: number;
+  usage: { inputTokens: number; outputTokens: number };
+  keyRef: string | null;
+  returned: boolean;
 }
 
 export interface RunJobOptions {
@@ -28,24 +37,34 @@ export interface RunJobOptions {
   signal?: AbortSignal;
   testOrigins?: readonly string[];
   maxSteps?: number;
+  /** 일시 중지한 작업을 이어서 할 때 */
+  from?: Checkpoint;
+  /** 단계가 바뀌거나 사용자 대기가 시작되고 끝날 때 */
+  onProgress?: (state: Checkpoint, wait: UserWait | null) => void;
+  retryMs?: number;
+  /** 콘솔 안 로그인 패널을 쓸 수 있는지. 아니면 언제나 작업용 Chrome 창으로 넘긴다 */
+  panel?: boolean;
   pollMs?: number;
   settleMs?: number;
   log?: (entry: JobLog) => void;
 }
 
-export interface JobOutcome {
-  code: ResultCode; message: string; phase: Phase; steps: number;
-  usage: { inputTokens: number; outputTokens: number };
-  keyRef: string | null;
+export interface JobOutcome extends Checkpoint {
+  status: Extract<JobStatus, 'succeeded' | 'failed' | 'paused' | 'cancelled'>;
+  code: ResultCode; message: string;
 }
 
-type Ending = { code: ResultCode; message: string };
+type Ending = { code: ResultCode; message: string; status?: JobOutcome['status'] };
+const STATUS: Partial<Record<ResultCode, JobOutcome['status']>> = {
+  connected: 'succeeded', key_saved_test_pending: 'succeeded', provider_review: 'paused', cancelled: 'cancelled',
+};
 type ElementTool = 'click' | 'fill' | 'select' | 'set_checked';
 type Handoff = Extract<UserWait, { kind: 'login' | 'takeover' }>;
 
 const REJECTED = '사용자가 거절했습니다. 같은 동작을 다시 시도하지 마세요.';
 const CHANGED = '그 사이 화면이 바뀌어 실행하지 않았습니다. 새 화면을 보고 다시 판단하세요.';
 const HOST = /(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z0-9-]+(?::\d+)?)(?=[/?\s]|$)/gi;
+const STOPPED: Ending = { code: 'cancelled', message: '사용자가 중단했습니다.' };
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export function runJob(options: RunJobOptions): Promise<JobOutcome> {
@@ -55,12 +74,12 @@ export function runJob(options: RunJobOptions): Promise<JobOutcome> {
 class JobRunner {
   readonly #o: RunJobOptions;
   readonly #vault = new SecretVault();
-  readonly #messages: Message[] = [];
+  readonly #history: string[] = [];
   readonly #docOrigins: string[];
   readonly #docHosts = new Set<string>();
   readonly #approvedCalls = new Set<string>();
   readonly #signal: AbortSignal;
-  readonly #usage = { inputTokens: 0, outputTokens: 0 };
+  #usage = { inputTokens: 0, outputTokens: 0 };
   #phase: Phase = 'apply';
   #steps = 0;
   #view: PageView | null = null;   // 모델이 마지막으로 본 화면
@@ -68,11 +87,23 @@ class JobRunner {
   #returned = false;               // go_apply를 썼는지
   #keyRef: string | null = null;
   #tested: TestVerdict | null = null;
+  #result = '';                    // 방금 실행한 결과
+  #humanTurn = false;              // 사용자가 화면을 직접 조작하는 중
+  #image: ModelImage | undefined;  // 다음 요청에 한 번만 붙인다
+  #stuck = { action: '', page: '', count: 0 };
 
   constructor(options: RunJobOptions) {
     this.#o = options;
     this.#signal = options.signal ?? new AbortController().signal;
     this.#docOrigins = [...new Set([options.candidate.docsUrl, ...options.candidate.evidenceUrls].map(originOf))];
+    const { from } = options;
+    if (from) {
+      this.#phase = from.phase;
+      this.#steps = from.steps;
+      this.#usage = { ...from.usage };
+      this.#keyRef = from.keyRef;
+      this.#returned = from.returned;
+    }
   }
 
   async run(): Promise<JobOutcome> {
@@ -84,7 +115,8 @@ class JobRunner {
       ending = await this.#work();
     } catch (error) {
       if (this.#signal.aborted) ending = { code: 'cancelled', message: '작업을 중단했습니다.' };
-      else if (error instanceof BrowserClosedError) ending = { code: 'blocked', message: error.message };
+      else if (error instanceof BrowserClosedError || error instanceof ModelSetupError) ending = { code: 'blocked', message: error.message };
+      else if (error instanceof ModelUnavailableError) ending = { code: 'internal_error', status: 'paused', message: '모델 API를 쓸 수 없어 일시 중지했습니다. 잠시 뒤 이어서 진행해 주세요.' };
       // 원래 오류에는 화면 내용이나 입력값이 섞일 수 있어 종류만 남긴다.
       else ending = { code: 'internal_error', message: `예상하지 못한 오류로 멈췄습니다. (${error instanceof Error ? error.name : 'Error'})` };
     } finally {
@@ -94,7 +126,15 @@ class JobRunner {
       browser.onDialog = (d) => Promise.resolve({ accept: d.type === 'alert' });
     }
     this.#log('끝', { result: ending.code });
-    return { ...ending, phase: this.#phase, steps: this.#steps, usage: { ...this.#usage }, keyRef: this.#keyRef };
+    return { ...ending, status: ending.status ?? STATUS[ending.code] ?? 'failed', ...this.#checkpoint() };
+  }
+
+  #checkpoint(): Checkpoint {
+    return { phase: this.#phase, steps: this.#steps, usage: { ...this.#usage }, keyRef: this.#keyRef, returned: this.#returned };
+  }
+
+  #progress(wait: UserWait | null = null) {
+    this.#o.onProgress?.(this.#checkpoint(), wait);
   }
 
   #log(event: string, more: Partial<JobLog> = {}) {
@@ -108,55 +148,94 @@ class JobRunner {
   // ── 반복 ────────────────────────────────────────────────
 
   async #work(): Promise<Ending> {
-    const { browser, candidate, model, maxSteps = 50, settleMs = 500 } = this.#o;
+    const { browser, candidate, keyStore, maxSteps = 50, settleMs = 500 } = this.#o;
     this.#signal.throwIfAborted();
+    // 이미 저장한 키는 어떤 화면에 나와도 가려지게 먼저 넣어 둔다.
+    const saved = this.#keyRef && (await keyStore.read(this.#keyRef));
+    if (saved) this.#vault.register(saved);
     const opening = this.#policy({ tool: 'open_url', url: candidate.docsUrl }, 'normal');
     if (opening.verdict !== 'allow') return { code: 'blocked', message: opening.reason };
     await browser.goto(candidate.docsUrl);
-    this.#messages.push({ role: 'user', content: [{ type: 'text', text: `필요한 API: ${this.#o.request}` }] });
 
     for (let silent = 0; this.#steps < maxSteps; ) {
       await browser.settle(settleMs);
       const page = await this.#observe();
-      if (page === null) return { code: 'cancelled', message: '사용자가 중단했습니다.' };
-      this.#showLatest(page);
+      if (typeof page !== 'string') return page;
+      if (this.#isStuck()) {
+        const done = await this.#handoff({ kind: 'takeover', id: randomUUID(), reason: '같은 동작을 3번 시도했지만 화면이 바뀌지 않습니다. 작업용 Chrome에서 직접 처리해 주세요.' });
+        if (done === 'cancelled') return STOPPED;
+        this.#result = '사용자가 막힌 부분을 직접 처리했습니다. 새 화면을 확인하세요.';
+        continue;
+      }
 
       this.#signal.throwIfAborted();
       this.#steps++;
-      const reply = modelReplySchema.parse(await this.#orAbort(model.next({
+      const reply = await this.#ask({
         system: systemPrompt({ phase: this.#phase, request: this.#o.request, purpose: this.#o.purpose, candidate, envName: this.#o.envName }),
-        messages: this.#messages,
+        prompt: userPrompt({ history: this.#history, result: this.#result, page, resumed: this.#o.from !== undefined }),
         tools: toolSpecs(this.#phase),
-      }, this.#signal)));
+        ...(this.#image ? { image: this.#image } : {}),
+      });
+      this.#image = undefined;
       this.#usage.inputTokens += reply.usage.inputTokens;
       this.#usage.outputTokens += reply.usage.outputTokens;
-      this.#messages.push({ role: 'assistant', content: reply.content });
+      this.#log('모델 응답', { tokens: reply.usage.inputTokens + reply.usage.outputTokens });
+      if (reply.refused) return { code: 'blocked', message: '모델이 이 작업을 거절했습니다.' };
 
-      const calls = reply.content.filter((b): b is ToolUse => b.type === 'tool_use');
-      const [first, ...rest] = calls;
+      const [first, ...rest] = reply.toolCalls;
       if (!first) {
         if (++silent >= 3) return { code: 'blocked', message: '에이전트가 다음 동작을 정하지 못했습니다.' };
-        this.#messages.push({ role: 'user', content: [{ type: 'text', text: '도구를 사용해 이어가거나 finish로 끝내세요.' }] });
+        this.#result = '도구를 부르지 않았습니다. 도구를 사용해 이어가거나 finish로 끝내세요.';
         continue;
       }
       silent = 0;
       const result = await this.#execute(first);
       if (typeof result !== 'string') return result;
-      this.#messages.push({
-        role: 'user',
-        content: [
-          { type: 'tool_result', id: first.id, content: result },
-          ...rest.map((c): UserBlock => ({ type: 'tool_result', id: c.id, content: '실행하지 않음: 한 번에 하나만 실행합니다.' })),
-        ],
-      });
+      this.#result = rest.length ? `${result}\n함께 부른 나머지 도구 ${rest.length}개는 실행하지 않음. 한 번에 하나만 실행합니다.` : result;
+      this.#history.push(`${this.#steps}. ${first.name} ${this.#vault.mask(JSON.stringify(first.input) ?? '').slice(0, 300)} → ${result.split('\n')[0]}`);
     }
     return { code: 'step_limit', message: `${maxSteps}단계 안에 끝내지 못했습니다.` };
   }
 
+  /** 일시적인 오류는 간격을 늘려 3번까지 다시 시도한다. */
+  async #ask(request: ModelRequest): Promise<ModelReply> {
+    const { model, retryMs = 2000 } = this.#o;
+    for (let attempt = 0; ; attempt++) {
+      this.#signal.throwIfAborted();
+      try {
+        return modelReplySchema.parse(await this.#orAbort(Promise.resolve().then(() => model.next(request, this.#signal))));
+      } catch (error) {
+        if (!(error instanceof ModelUnavailableError) || attempt >= 3) throw error;
+        this.#log('모델 재시도', { result: `${attempt + 1}번째` });
+        await this.#orAbort(sleep(Math.min(Math.max(error.retryAfterMs ?? 0, retryMs * 2 ** attempt), 60_000)));
+      }
+    }
+  }
+
+  /** 같은 동작을 했는데 화면이 그대로인 일이 3번 이어졌는지 본다. */
+  #isStuck(): boolean {
+    const page = this.#shown.replace(/^\[\d+\] /gm, '');
+    const { action } = this.#stuck;
+    if (!action) {
+      this.#stuck = { action: '', page, count: 0 };
+      return false;
+    }
+    const unchanged = page === this.#stuck.page;
+    this.#stuck.page = page;
+    if (!unchanged) this.#stuck.count = 0;
+    if (this.#stuck.count < 3) return false;
+    this.#stuck = { action: '', page: '', count: 0 };
+    return true;
+  }
+
+  #countAction(action: string) {
+    this.#stuck = { ...this.#stuck, action, count: this.#stuck.action === action ? this.#stuck.count + 1 : 1 };
+  }
+
   // ── 화면을 모델에 보내는 유일한 길 ───────────────────────────
 
-  /** 사람 전용 화면이면 사용자에게 넘기고, 끝나면 가린 화면을 돌려준다. 사용자가 중단하면 null */
-  async #observe(): Promise<string | null> {
+  /** 사람 전용 화면이면 사용자에게 넘기고, 끝나면 가린 화면을 돌려준다. 사용자가 중단하거나 더 할 수 없으면 끝낸다. */
+  async #observe(): Promise<string | Ending> {
     const { browser } = this.#o;
     let note = '';
     this.#view = null;
@@ -165,12 +244,14 @@ class JobRunner {
       const wait = await this.#needsHuman();
       if (wait) {
         const done = await this.#handoff(wait);
-        if (done === 'cancelled') return null;
+        if (done === 'cancelled') return STOPPED;
+        if (done === 'done' && (await browser.screen()) === 'payment') return { code: 'blocked', message: '결제가 필요한 화면에서 멈췄습니다.' };
         browser.takeDialogs(); // 로그인 화면이나 다른 사이트에서 뜬 알림 문구는 버린다
         note = '사용자가 필요한 단계를 직접 마쳤습니다.\n';
         // 다른 사이트에 머문 채 끝냈다고 하면, 내용은 보여주지 않고 돌아갈 기회만 준다.
         if (done === 'done' && wait.kind === 'takeover' && !this.#readable(browser.url)) {
           browser.forget();
+          this.#shown = '';
           return this.#compose(note, '[승인되지 않은 사이트라 화면을 보여주지 않습니다. open_url로 발급 사이트로 돌아가세요.]');
         }
         continue;
@@ -191,17 +272,6 @@ class JobRunner {
     return `${note}${dialogs.length ? `<page url="dialog">\n${dialogs.join('\n')}\n</page>\n` : ''}${page}`;
   }
 
-  /** 지난 화면은 한 줄로 줄이고 최신 화면만 전체를 보낸다. */
-  #showLatest(page: string) {
-    for (const message of this.#messages) {
-      if (message.role !== 'user') continue;
-      message.content = message.content.map((b) => (b.type === 'text' && b.text.includes('<page ') ? { type: 'text', text: '[지난 화면 생략]' } : b));
-    }
-    const last = this.#messages.at(-1);
-    if (last?.role === 'user') last.content.push({ type: 'text', text: page });
-    else this.#messages.push({ role: 'user', content: [{ type: 'text', text: page }] });
-  }
-
   #readable(url: string): boolean {
     return isApprovedOrigin(url, this.#o.candidate.issueSite.origins) || isApprovedOrigin(url, this.#docOrigins);
   }
@@ -213,24 +283,34 @@ class JobRunner {
     const screen = await browser.screen();
     const origin = originOf(browser.url);
     const id = randomUUID();
-    if (screen === 'login' || screen === 'captcha' || screen === 'identity') return { kind: 'login', id, origin, mode: 'window' };
+    if (screen === 'login' || screen === 'captcha' || screen === 'identity') {
+      const { origins } = this.#o.candidate.issueSite;
+      const warning = `발급 사이트(${origins.join(', ')})와 주소가 다릅니다. 공식 로그인 주소가 맞는지 확인한 뒤 로그인하세요.`;
+      return { kind: 'login', id, origin, mode: 'window', ...(isApprovedOrigin(browser.url, origins) ? {} : { warning }) };
+    }
+    if (screen === 'payment') return { kind: 'takeover', id, reason: '결제 화면이 나왔습니다. 에이전트는 결제하지 않습니다. 계속하려면 이 화면을 벗어나 주세요.' };
     if (!this.#readable(browser.url)) return { kind: 'takeover', id, reason: `승인하지 않은 사이트(${origin})로 이동했습니다. 필요한 일을 마치고 발급 사이트로 돌아와 주세요.` };
     return null;
   }
 
   /** 화면이 정상으로 돌아오면 사용자가 누르지 않아도 이어간다. */
   async #handoff(wait: Handoff): Promise<'done' | 'cancelled' | 'cleared'> {
-    const { gateway, browser, pollMs = 1000 } = this.#o;
+    const { gateway, pollMs = 1000 } = this.#o;
     this.#log(wait.kind === 'login' ? '로그인 대기' : '사용자에게 넘김');
+    if (wait.kind === 'login' && this.#o.panel && (await findLoginArea(this.#o.browser.page))) wait = { ...wait, mode: 'panel' };
+    this.#progress(wait);
+    this.#humanTurn = true;
+    // 막혀서 넘긴 경우에는 사용자가 끝났다고 할 때까지 끼어들지 않는다.
+    const automatic = (await this.#needsHuman()) !== null;
     const stop = new AbortController();
     const cleared = async (): Promise<'cleared'> => {
-      const from = wait.kind === 'takeover' ? browser.url : null;
+      if (!automatic) return new Promise(() => {});
       for (let clear = 0; clear < 2; ) {
         await sleep(pollMs);
         if (stop.signal.aborted || this.#signal.aborted) return 'cleared';
         const pending = await this.#needsHuman();
         // 로그인은 끝났지만 다른 사이트에 있으면, 로그인 대기를 끝내고 바깥에서 다시 판단한다.
-        const over = wait.kind === 'login' ? pending?.kind !== 'login' : pending === null && browser.url !== from;
+        const over = wait.kind === 'login' ? pending?.kind !== 'login' : pending === null;
         clear = over ? clear + 1 : 0;
       }
       return 'cleared';
@@ -243,12 +323,17 @@ class JobRunner {
       if (result === 'done') await sleep(pollMs);
       return result;
     } finally {
+      this.#humanTurn = false;
       stop.abort();
+      this.#progress();
     }
   }
 
   async #onDialog({ type, message, origin }: { type: string; message: string; origin: string }) {
-    if (decideDialog(type).verdict === 'allow') return { accept: true };
+    if (decideDialog(type).verdict === 'allow') {
+      if (this.#humanTurn) this.#o.gateway.notify?.(message);
+      return { accept: true };
+    }
     const accept = await this.#approve({ action: `사이트 확인창: ${message}`, origin, fields: [] });
     if (!accept || type !== 'prompt') return { accept };
     const text = await this.#o.gateway.ask(`사이트가 입력을 요청합니다. 넣을 값을 적어 주세요. (AI에 보내지 않습니다)\n${message}`);
@@ -257,10 +342,13 @@ class JobRunner {
 
   /** 응답 없음, 연결 끊김, 오류는 모두 거절이다. */
   async #approve(wait: Omit<Extract<UserWait, { kind: 'approval' }>, 'kind' | 'id'>): Promise<boolean> {
-    const answer = await this.#orAbort(
-      Promise.resolve().then(() => this.#o.gateway.approve({ kind: 'approval', id: randomUUID(), ...wait })).catch(() => false),
-    );
-    return answer === true;
+    const full = { kind: 'approval' as const, id: randomUUID(), ...wait };
+    this.#progress(full);
+    try {
+      return (await this.#orAbort(Promise.resolve().then(() => this.#o.gateway.approve(full)).catch(() => false))) === true;
+    } finally {
+      this.#progress();
+    }
   }
 
   #orAbort<T>(work: Promise<T>): Promise<T> {
@@ -323,6 +411,7 @@ class JobRunner {
     const { browser } = this.#o;
     const decision = this.#policy({ tool: 'open_url', url }, await browser.screen(), browser.url);
     this.#log('open_url', { target: fromWeb(url, this.#ctx).slice(0, 200), verdict: decision.verdict });
+    this.#countAction(`open_url ${url}`);
     if (decision.verdict !== 'allow') return `거부됨: ${decision.reason}`;
     await browser.goto(url);
     return '열었습니다.';
@@ -332,6 +421,7 @@ class JobRunner {
     const { browser } = this.#o;
     const seen = this.#view?.elements.find((e) => e.ref === input.ref);
     if (!seen) return `요소 ${input.ref}번이 최신 화면에 없습니다.`;
+    this.#countAction(`${tool} ${identity(seen)}`);
     const toCall = (element: ViewElement | Inspection['element']): ToolCall => ({ ...input, tool, element }) as ToolCall;
     const target = fromWeb(seen.label, this.#ctx).slice(0, 100);
     const reason = 'reason' in input ? input.reason : '';
@@ -418,27 +508,50 @@ class JobRunner {
 
     switch (name) {
       case 'ask_user': {
-        const answer = await this.#orAbort(gateway.ask((data as ToolInput<'ask_user'>).question).catch(() => null));
+        const { question } = data as ToolInput<'ask_user'>;
+        this.#progress({ kind: 'question', id: randomUUID(), question });
+        const answer = await this.#orAbort(gateway.ask(question).catch(() => null)).finally(() => this.#progress());
         return answer ? `사용자 답변: ${this.#vault.mask(answer)}` : '답변이 없습니다. finish로 끝내세요.';
       }
       case 'request_takeover': {
         const { reason } = data as ToolInput<'request_takeover'>;
         const result = await this.#handoff({ kind: 'takeover', id: randomUUID(), reason });
-        return result === 'cancelled' ? { code: 'cancelled', message: '사용자가 중단했습니다.' } : '사용자가 처리했습니다. 새 화면을 확인하세요.';
+        return result === 'cancelled' ? STOPPED : '사용자가 처리했습니다. 새 화면을 확인하세요.';
       }
       case 'go_retrieve':
         this.#phase = 'retrieve';
+        this.#progress();
         return '키를 찾는 단계로 넘어갑니다.';
       case 'go_apply':
         if (this.#returned) return '신청 단계로는 한 번만 돌아갈 수 있습니다.';
         this.#returned = true;
         this.#phase = 'apply';
+        this.#progress();
         return '신청 단계로 돌아갑니다.';
+      case 'screenshot':
+        return this.#screenshot();
       case 'save_key':
         return this.#saveKey(data as ToolInput<'save_key'>);
       case 'finish':
         return this.#finish(data as ToolInput<'finish'>);
     }
+  }
+
+  async #screenshot(): Promise<string> {
+    const { browser } = this.#o;
+    const REFUSED = '키나 개인정보가 보일 수 있어 이 화면은 찍을 수 없습니다. 글자로 판단하세요.';
+    // 찍기 전과 후에 모두 확인한다. 그 사이 키가 나타났다면 버린다.
+    const clean = async () => {
+      const view = await browser.read();
+      this.#view = null; // 번호를 새로 매겼으므로 모델이 본 화면은 무효다
+      const parts = [view.text, view.title, view.url, ...view.elements.flatMap((e) => [e.label, e.href, e.value])];
+      return !(await this.#needsHuman()) && this.#readable(view.url) && parts.every((p) => fromWeb(p, this.#ctx) === p.replace(/<(?=\/?page\b)/gi, '‹'));
+    };
+    if (!(await clean())) return REFUSED;
+    const image = await browser.screenshot();
+    if (!(await clean())) return REFUSED;
+    this.#image = { mediaType: 'image/png', data: image.toString('base64') };
+    return '화면을 찍었습니다. 입력란은 회색으로 덮었습니다.';
   }
 
   async #saveKey({ secretRef, envName }: ToolInput<'save_key'>): Promise<string> {
@@ -451,6 +564,7 @@ class JobRunner {
     await keyStore.save(ref, value);
     this.#keyRef = ref;
     this.#phase = 'verify';
+    this.#progress();
     return '키를 저장했습니다. 공식 문서를 보고 test_key로 한 번 확인하세요.';
   }
 

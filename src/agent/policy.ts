@@ -1,4 +1,4 @@
-import { checkAddress, isApprovedOrigin } from '../browser/address.ts';
+import { checkAddress, isApprovedOrigin, isSameSite } from '../browser/address.ts';
 import type { ScreenKind } from '../browser/human.ts';
 import type { IssueSite, Phase } from '../shared/types.ts';
 import { PHASE_TOOLS, type ToolName } from './phases.ts';
@@ -136,6 +136,8 @@ function decideTestCall(request: PolicyRequest, call: Extract<ToolCall, { tool: 
   if (!address.ok) return deny(address.reason);
   const url = new URL(call.url);
   if (!request.docHosts?.has(url.host)) return deny('이번 작업에서 연 공식 문서에 없는 호스트입니다.');
+  // 문서 페이지에 섞인 악성 주소일 수 있다. 사용자가 고른 발급 사이트와 같은 기관의 주소로만 보낸다.
+  if (!request.issueSite?.origins.some((origin) => isSameSite(origin, call.url))) return deny('발급 사이트와 다른 기관의 주소로는 키를 보내지 않습니다.');
   return request.approvedCalls?.has(url.origin) ? allow('이미 승인한 주소') : approve('키를 처음 보내는 주소');
 }
 
@@ -161,6 +163,7 @@ export function decide(request: PolicyRequest): Decision {
     case 'go_apply':
     case 'finish':
     case 'save_key': // 자리표시 검사는 도구가 한다
+    case 'screenshot': // 비밀 값이 보이는지는 도구가 찍기 전후로 검사한다
       return allow('화면을 조작하지 않는 도구');
     case 'ask_user': {
       const text = squash(call.question);
@@ -171,7 +174,7 @@ export function decide(request: PolicyRequest): Decision {
     case 'test_key':
       return decideTestCall(request, call);
     default:
-      // screenshot, propose_candidates는
+      // propose_candidates는
       // 도구를 만들 때 각자의 규칙과 테스트를 함께 추가한다. 그 전까지는 막는다.
       return deny('아직 규칙을 정하지 않은 도구입니다.');
   }

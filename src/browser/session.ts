@@ -206,6 +206,13 @@ export class BrowserSession {
     }, checked));
   }
 
+  /** 입력란과 읽을 수 없는 영역을 덮어서 찍는다. 글자에 비밀 값이 없는지는 부르는 쪽이 먼저 확인한다. */
+  async screenshot(): Promise<Buffer> {
+    this.signal?.throwIfAborted();
+    const page = this.page;
+    return page.screenshot({ type: 'png', scale: 'css', timeout: 10_000, mask: [page.locator('input, textarea, select, iframe, canvas, video, [contenteditable]')], maskColor: '#888888' });
+  }
+
   close(): Promise<void> {
     return this.#context.close();
   }

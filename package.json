@@ -9,22 +9,27 @@
   },
   "scripts": {
     "dev": "node scripts/not-ready.mjs dev",
-    "agent": "node scripts/not-ready.mjs agent",
+    "agent": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts",
     "typecheck": "tsc",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run test/unit",
     "test:flow": "vitest run test/flow",
-    "eval": "node scripts/not-ready.mjs eval",
-    "demo": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/demo/run.ts"
+    "eval": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/eval/run.ts",
+    "demo": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/demo/run.ts",
+    "panel": "node --experimental-strip-types --disable-warning=ExperimentalWarning test/panel/run.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@fastify/websocket": "^11.3.8",
     "@napi-rs/keyring": "^2.1.3",
+    "fastify": "^5.12.10",
     "playwright": "^1.66.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
     "eslint": "^10.17.0",
     "typescript": "~6.0",
     "typescript-eslint": "^8.77.0",

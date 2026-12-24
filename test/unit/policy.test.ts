@@ -119,7 +119,8 @@ describe('단계와 출처', () => {
     expect(judge({ tool: 'save_key' })).toBe('deny');
     expect(judge({ tool: 'save_key' }, { phase: 'retrieve' })).toBe('allow');
     expect(judge({ tool: 'go_retrieve' }, { phase: 'retrieve' })).toBe('deny');
-    expect(judge({ tool: 'screenshot' }, { phase: 'retrieve' })).toBe('deny');
+    expect(judge({ tool: 'screenshot' }, { screen: 'login' })).toBe('handoff');
+    expect(judge({ tool: 'screenshot' }, { screen: 'payment' })).toBe('deny');
     expect(judge({ tool: 'propose_candidates' }, { phase: 'discover' })).toBe('deny');
     for (const tool of TOOL_NAMES) expect(judge({ tool } as ToolCall, { phase: 'compare' }), tool).toBe('deny');
   });
@@ -150,11 +151,12 @@ it('비밀번호, 인증번호, 키를 묻는 질문은 막는다', () => {
 });
 
 it('키는 문서에 나온 공개 주소로만, 처음에는 승인받고 보낸다', () => {
-  const docHosts = new Set(['api.example.kr', '10.0.0.1']);
+  const docHosts = new Set(['api.example.kr', '10.0.0.1', 'evil.kr']); // 문서 페이지에 악성 주소가 섞여 있다
   const test = (url: string, over: Partial<PolicyRequest> = {}) => judge({ tool: 'test_key', url }, { phase: 'verify', docHosts, ...over });
   expect(test('https://api.example.kr/v1?k={KEY}')).toBe('approve');
   expect(test('http://api.example.kr/{KEY}/json')).toBe('approve');
   expect(test('https://api.example.kr/v1?k={KEY}', { approvedCalls: new Set(['https://api.example.kr']) })).toBe('allow');
   expect(test('http://api.example.kr/v1?k={KEY}', { approvedCalls: new Set(['https://api.example.kr']) })).toBe('approve');
+  expect(test('https://api.example.kr/v1?k={KEY}', { docHosts: new Set() })).toBe('deny');
   for (const url of ['https://evil.kr/?k={KEY}', 'https://api.example.kr:8443/?k={KEY}', 'http://10.0.0.1/?k={KEY}', 'https://api.example.kr/?k=[SECRET_1]']) expect(test(url), url).toBe('deny');
 });
