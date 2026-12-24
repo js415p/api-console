@@ -208,6 +208,7 @@ describe('FLOW-12 실행 직전에 중단하면 브라우저를 조작하지 않
     });
     expect(r.outcome).toMatchObject({ code: 'cancelled', status: 'cancelled' });
     expect(portal.requests.length).toBe(before[0]);
+    expect(portal.requests.map((q) => q.path)).not.toContain('/my');
   });
   it('승인을 기다리는 동안', async () => {
     await open();

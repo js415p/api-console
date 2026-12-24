@@ -18,7 +18,8 @@ export async function startServer(handle: (req: MockRequest) => MockReply): Prom
     req.on('end', () => {
       const url = new URL(req.url ?? '/', 'http://mock.test');
       const method = req.method ?? 'GET';
-      requests.push({ method, path: url.pathname });
+      // Chrome이 스스로 요청하는 아이콘은 에이전트의 조작이 아니며, 언제 올지도 알 수 없다
+      if (url.pathname !== '/favicon.ico') requests.push({ method, path: url.pathname });
       const reply = handle({ method, url, cookies: req.headers.cookie ?? '', form: new URLSearchParams(raw) });
       setTimeout(() => {
         res.writeHead(reply.status ?? 200, { 'content-type': `${reply.type ?? 'text/html'}; charset=utf-8`, ...reply.headers });
