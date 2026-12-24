@@ -101,7 +101,8 @@
 
 - [ ] 합격 기준(`REQUIREMENTS.md` 7장) 전체 확인. 4번과 5번은 모의 사이트로 확인함. 1~3번은 LIVE-01~07이 필요함
 - [x] Windows에서 실행 확인 (2026-12-24, 체험 모드로 요청부터 연결까지, 실제 콘솔은 켜기와 접속 보호까지)
-- [ ] macOS에서 실행 확인. GitHub의 macOS에서 `start.command`로 콘솔 켜기, 보안 저장소, 단위 테스트는 통과. 흐름 테스트 전체 통과와 `start-demo.command`, 실제 Mac에서 더블클릭 실행은 남음
+- [x] macOS에서 실행 확인. GitHub의 macOS에서 `start.command`로 콘솔 켜기, 보안 저장소, 단위와 흐름 테스트가 모두 통과([2026-12-24 결과](https://github.com/js415p/api-console/actions/runs/51538624816))
+- [ ] 실제 Mac에서 `start.command`와 `start-demo.command`를 더블클릭해 켜기. 자동 검사로는 볼 수 없다
 - [x] `README.md`를 실제 실행 방법으로 갱신
 - [x] 평가 요약에 작업당 단계, 개입, 토큰, 시간, 비용의 중앙값 표시 (`test/eval/summary.ts`)
 - [ ] 실제 모델의 작업당 비용, 시간, 개입 횟수 정리 **보류: EVAL 실행 후**

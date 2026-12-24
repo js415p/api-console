@@ -227,4 +227,4 @@ LIVE-05도 M4의 5개에 포함하며, 중복 신청 없이 기존 키를 저장
 | AI-1~4 | UNIT-16~17, `test/flow/console.test.ts`의 "처음 쓸 때" |
 | NFR-1~4 | SAFE 전체, FLOW-11, L2 지표, FLOW-13 |
 
-NFR-5는 M8에서 두 운영체제로 직접 확인한다.
+NFR-5는 푸시할 때마다 GitHub의 macOS와 Windows에서 자동으로 확인한다(`.github/workflows/test.yml`). 더블클릭 실행은 직접 확인한다.
